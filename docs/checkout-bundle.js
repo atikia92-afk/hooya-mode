@@ -201,12 +201,26 @@
 window.HooyaCheckoutConfig={endpoints:['/api/customer']};
 
 ;
+/* payment-receipt.js */
+'use strict';
+window.HooyaReceipt={async read(file){
+ if(!file||!['image/jpeg','image/png','image/webp'].includes(file.type))throw Error('فقط تصویر JPG، PNG یا WebP انتخاب کنید.');
+ if(file.size>10*1024*1024)throw Error('حجم تصویر باید کمتر از ۱۰ مگابایت باشد.');
+ const url=URL.createObjectURL(file),image=new Image();
+ try{
+  image.src=url;await image.decode();if(image.naturalWidth<100||image.naturalHeight<100||image.naturalWidth*image.naturalHeight>48000000)throw Error('یک تصویر خوانا از رسید انتخاب کنید.');
+  const scale=Math.min(1,2200/Math.max(image.naturalWidth,image.naturalHeight)),canvas=document.createElement('canvas');canvas.width=Math.round(image.naturalWidth*scale);canvas.height=Math.round(image.naturalHeight*scale);const ctx=canvas.getContext('2d');ctx.fillStyle='#fff';ctx.fillRect(0,0,canvas.width,canvas.height);ctx.drawImage(image,0,0,canvas.width,canvas.height);
+  const dataUrl=canvas.toDataURL('image/jpeg',.88),data=dataUrl.split(',')[1];if(!data||data.length>4194304)throw Error('حجم تصویر رسید زیاد است؛ تصویر کوچک‌تری انتخاب کنید.');return{mime:'image/jpeg',data};
+ }catch(error){throw Error(error.message?.includes('تصویر')?error.message:'تصویر باز نشد؛ عکس دیگری انتخاب کنید.');}finally{URL.revokeObjectURL(url);}
+}};
+
+;
 /* checkout.js */
 'use strict';
 (async()=>{
   const H=window.Hooya,C=window.HooyaCart,V=window.HooyaCustomer,$=s=>document.querySelector(s),esc=H.escape;
   const config=window.HooyaCheckoutConfig||{},endpoints=config.endpoints||(config.endpoint?[config.endpoint]:[]),form=$('#billing-form'),button=$('#save-customer');
-  let endpoint='',browserCsrf='',shippingSettings=null;
+  let endpoint='',browserCsrf='',shippingSettings=null,paymentSettings=null,paymentQuote=null,paymentImage=null,receiptBusy=false,quoteSequence=0,quoteFingerprint='',requestedFingerprint='',receiptSequence=0;
   $('#delivery-method').value='post';
   let products=[],lines=[],available=false,submitting=false,requestKey='',lastPayload='';
   const keys=['firstName','lastName','country','province','city','address','unit','postcode','phone'];
@@ -231,19 +245,45 @@ window.HooyaCheckoutConfig={endpoints:['/api/customer']};
     const contact=prefix=>Object.fromEntries(keys.map(key=>[key,$('#'+prefix+'-'+key).value]));
     return {billing:contact('billing'),differentShipping:$('#different-shipping').checked,shipping:contact('shipping'),notes:$('#notes').value,shippingConsent:$('#shipping-consent').checked,deliveryMethod:$('#delivery-method').value,shippingVersion:shippingSettings?.version};
   }
+  const paymentSelection=()=>JSON.stringify({items:lines.map(({id,size,mode,qty})=>({id,size,mode,qty})),deliveryMethod:$('#delivery-method').value,shippingVersion:shippingSettings?.version});
+  async function preparePayment(){
+    const fingerprint=paymentSelection();requestedFingerprint=fingerprint;const sequence=++quoteSequence;
+    paymentQuote=null;paymentImage=null;receiptSequence++;receiptBusy=false;quoteFingerprint='';$('#payment-receipt').value='';$('#receipt-preview').hidden=true;$('#receipt-status').textContent='';
+    $('#payment-quote-status').textContent='در حال محاسبه مبلغ نهایی…';render();
+    try{
+      const response=await fetch(endpoint+'/v1/payment-quote',{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':browserCsrf},credentials:'same-origin',body:fingerprint,signal:AbortSignal.timeout(12000)}),data=await response.json();
+      if(sequence!==quoteSequence||fingerprint!==paymentSelection())return;
+      if(!response.ok){if(data.shippingSettings)shippingSettings=data.shippingSettings;throw Error(data.message||'محاسبه مبلغ ممکن نشد.');}
+      if(typeof data.token!=='string'||!Number.isSafeInteger(data.totalToman)||!data.card?.cardNumber)throw Error('دریافت اطلاعات پرداخت انجام نشد.');
+      paymentQuote=data;quoteFingerprint=fingerprint;paymentSettings=data.card;$('#payment-quote-status').textContent='پیش از واریز، موجودی و زمان آماده سازی را با پشتیبانی هماهنگ کنید. هزینه پیک جداگانه به پیک پرداخت می‌شود.';
+    }catch(err){if(sequence===quoteSequence)$('#payment-quote-status').textContent=err.message||'ارتباط برقرار نشد؛ دوباره تلاش کنید.';}
+    finally{if(sequence===quoteSequence)render();}
+  }
+  $('#retry-payment-quote').onclick=()=>{requestedFingerprint='';render();};
+  $('#copy-payment-card').onclick=async()=>{try{await navigator.clipboard.writeText(paymentSettings.cardNumber);$('#copy-card-status').textContent='شماره کارت کپی شد.';}catch{$('#copy-card-status').textContent='شماره کارت را انتخاب و کپی کنید.';}};
+  $('#payment-receipt').onchange=async()=>{
+    const sequence=++receiptSequence;paymentImage=null;$('#receipt-preview').hidden=true;$('#error-payment-receipt').textContent='';const file=$('#payment-receipt').files?.[0];if(!file){render();return;}
+    receiptBusy=true;$('#receipt-status').textContent='در حال آماده کردن تصویر…';render();
+    try{const image=await window.HooyaReceipt.read(file);if(sequence!==receiptSequence)return;paymentImage=image;$('#receipt-preview').src='data:'+image.mime+';base64,'+image.data;$('#receipt-preview').hidden=false;$('#receipt-status').textContent='تصویر آماده ارسال است؛ برای ثبت سفارش دکمه زیر را بزنید.';}
+    catch(err){if(sequence===receiptSequence){$('#payment-receipt').value='';$('#error-payment-receipt').textContent=err.message;$('#receipt-status').textContent='';}}
+    finally{if(sequence===receiptSequence){receiptBusy=false;render();}}
+  };
   function render(){
     const total=C.totals(lines,products),hasItems=lines.length>0;
     $('#bag-count').textContent=H.number(total.count);$('#bag-open').setAttribute('aria-label','سبد خرید، '+H.number(total.count)+' لباس');
-    $('#billing-layout').hidden=!hasItems;$('#billing-empty').hidden=hasItems;button.disabled=!hasItems||!available||submitting;
+    $('#billing-layout').hidden=!hasItems;$('#billing-empty').hidden=hasItems;button.disabled=!hasItems||!available||submitting||receiptBusy||(paymentSettings?.enabled&&!paymentQuote);
     const values=snapshot(),address=values.differentShipping?values.shipping:values.billing,eligible=V.isTehran(address);
     $('#courier-option').disabled=!eligible;
     if(values.deliveryMethod==='courier'&&!eligible){$('#delivery-method').value='post';$('#error-delivery-method').textContent='پیک فقط برای شهر تهران است؛ روش ارسال به پست تغییر کرد.';}
     const courier=$('#delivery-method').value==='courier',fee=courier?0:shippingSettings?.postageToman??null;
-    $('#bill-subtotal').textContent=money(total.subtotal);
+    $('#bill-subtotal').textContent=money(paymentQuote&&quoteFingerprint===paymentSelection()?paymentQuote.subtotalToman:total.subtotal);
     $('#bill-shipping-cost').textContent=courier?'پرداخت مستقیم به پیک':!shippingSettings?'در حال دریافت':fee===null?'هزینه پست در انتظار تعیین':fee===0?'رایگان':money(fee);
-    $('#bill-total').textContent=money(total.subtotal===null||fee===null?null:total.subtotal+fee);
+    $('#bill-total').textContent=money(paymentQuote&&quoteFingerprint===paymentSelection()?paymentQuote.totalToman:total.subtotal===null||fee===null?null:total.subtotal+fee);
     $('#delivery-help').textContent=courier?'هویا پیک را هماهنگ می‌کند؛ هزینه را هنگام تحویل مستقیم به پیک می‌پردازید و در جمع سفارش نیست.':fee===null?'هزینه پست هنوز تعیین نشده است؛ مبلغ نهایی قبل از هماهنگی پرداخت به شما اعلام می‌شود.':'هزینه ثابت پست به جمع سفارش اضافه می‌شود. پیک فقط برای نشانی داخل شهر تهران در دسترس است.';
-    $('#bill-products').innerHTML=lines.map(line=>{const p=products.find(p=>p.id===line.id),choice=C.options(p,line.size).find(x=>x.id===line.mode);return `<tr><th scope="row">${esc(p.name)} <b>× ${H.number(line.qty)}</b><small>${esc(H.sizeLabel(line.size))} · ${esc(choice?.label||'')}</small></th><td>${money(p.price===null?null:p.price*line.qty)}</td></tr>`;}).join('');
+    $('#card-payment').hidden=!paymentSettings?.enabled;$('#coordination-payment').hidden=false;$('#coordination-payment h3').textContent=paymentSettings?.enabled?'ثبت سفارش و بررسی رسید':'ثبت اطلاعات برای هماهنگی خرید';$('#coordination-payment>p').textContent=paymentSettings?.enabled?'پس از واریز و بارگذاری تصویر رسید، سفارش ثبت می‌شود. تایید نهایی پرداخت پس از بررسی واریز توسط هویا انجام می‌شود.':'پرداخت آنلاین هنوز فعال نیست. مشخصات و انتخاب های شما برای هماهنگی خرید ثبت می‌شود.';$('#payment-receipt').required=paymentSettings?.enabled===true;$('#payment-receipt').disabled=!paymentQuote||submitting||receiptBusy;
+    if(paymentSettings?.enabled){$('#payment-card-number').textContent=paymentSettings.cardNumber.replace(/(.{4})(?=.)/g,'$1 ');$('#payment-bank').textContent=paymentSettings.bankName;$('#payment-holder').textContent='به نام '+paymentSettings.holderName;$('#payment-amount').textContent=paymentQuote?money(paymentQuote.totalToman):'در انتظار محاسبه';}
+    $('#bill-products').innerHTML=lines.map(line=>{const p=products.find(p=>p.id===line.id),quoteItem=paymentQuote?.items?.find(x=>x.id===line.id&&x.size===line.size&&x.mode===line.mode),price=quoteItem?.unitPriceToman??p.price,choice=C.options(p,line.size).find(x=>x.id===line.mode);return `<tr><th scope="row">${esc(p.name)} <b>× ${H.number(line.qty)}</b><small>${esc(H.sizeLabel(line.size))} · ${esc(choice?.label||'')}</small></th><td>${money(price===null?null:price*line.qty)}</td></tr>`;}).join('');
+    if(available&&hasItems&&paymentSettings?.enabled&&requestedFingerprint!==paymentSelection())void preparePayment();
   }
   $('#different-shipping').onchange=event=>{
     const enabled=event.target.checked;$('#shipping-fields').hidden=!enabled;$('#shipping-fields').disabled=!enabled;event.target.setAttribute('aria-expanded',String(enabled));render();
@@ -256,7 +296,8 @@ window.HooyaCheckoutConfig={endpoints:['/api/customer']};
     if(!available||!endpoint){error('ثبت اطلاعات فعلا در دسترس نیست. لطفا کمی بعد تلاش کنید یا با پشتیبانی واتساپ در ارتباط باشید.');return;}
     const latest=C.read(products);if(JSON.stringify(latest)!==JSON.stringify(lines)){lines=latest;render();error('سبد خرید تغییر کرده است. انتخاب های خود را بررسی و دوباره ثبت کنید.');return;}
     if(!lines.length){render();return;}
-    const payload=JSON.stringify({...result.data,items:lines.map(({id,size,mode,qty})=>({id,size,mode,qty})),website:$('#company-website').value});
+    if(paymentSettings?.enabled&&(!paymentQuote||quoteFingerprint!==paymentSelection()||!paymentImage||receiptBusy)){error('مبلغ پرداخت را بررسی و تصویر رسید را بارگذاری کنید.');return;}
+    const payload=JSON.stringify({...result.data,items:lines.map(({id,size,mode,qty})=>({id,size,mode,qty})),website:$('#company-website').value,...(paymentSettings?.enabled?{paymentQuote:paymentQuote.token,paymentReceipt:paymentImage}:{})});
     submitting=true;button.disabled=true;button.textContent='در حال ثبت سفارش…';form.setAttribute('aria-busy','true');
     if(payload!==lastPayload){
       requestKey=crypto.randomUUID();lastPayload=payload;
@@ -265,33 +306,34 @@ window.HooyaCheckoutConfig={endpoints:['/api/customer']};
       try{const fingerprint=[...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(payload)))].map(n=>n.toString(16).padStart(2,'0')).join(''),saved=JSON.parse(sessionStorage.getItem('hooya-checkout-attempt')||'null');if(saved?.fingerprint===fingerprint&&/^[a-f0-9-]{36}$/.test(saved.key)&&Date.now()-saved.at<86400000)requestKey=saved.key;sessionStorage.setItem('hooya-checkout-attempt',JSON.stringify({fingerprint,key:requestKey,at:Date.now()}));}catch{}
     }
     try{
-      const response=await fetch(endpoint+'/v1/customer-details',{method:'POST',headers:{'Content-Type':'application/json','Idempotency-Key':requestKey,'X-CSRF-Token':browserCsrf},body:payload,credentials:'same-origin',signal:AbortSignal.timeout(20000)});
+      const response=await fetch(endpoint+'/v1/customer-details',{method:'POST',headers:{'Content-Type':'application/json','Idempotency-Key':requestKey,'X-CSRF-Token':browserCsrf},body:payload,credentials:'same-origin',signal:AbortSignal.timeout(60000)});
       const data=await response.json();
       if(!response.ok){if(data.shippingSettings){shippingSettings=data.shippingSettings;render();}if(data.errors)showErrors(data.errors);else error(data.message||'ثبت اطلاعات انجام نشد. اطلاعات فرم حفظ شده؛ دوباره تلاش کنید.');return;}
       if(data.status!=='received'||typeof data.reference!=='string'||!/^[a-f0-9-]{36}$/.test(data.reference))throw Error('Invalid confirmation');
-      $('#customer-reference').textContent=data.reference;$('#billing-layout').hidden=true;$('#billing-status').textContent='';$('#billing-success').hidden=false;form.reset();$('#shipping-fields').disabled=true;$('#shipping-fields').hidden=true;$('#success-title').focus();
+      $('#customer-reference').textContent=data.reference;$('#billing-layout').hidden=true;$('#billing-status').textContent='';$('#billing-success').hidden=false;form.reset();$('#shipping-fields').disabled=true;$('#shipping-fields').hidden=true;$('#success-title').focus();if(data.paymentStatus==='pending_review'){$('#success-title').textContent='سفارش و رسید شما ثبت شد';$('#billing-success p').textContent='رسید پرداخت دریافت شد. سفارش شما در انتظار بررسی و تایید واریز توسط هویا است.';}paymentImage=null;
       if(typeof data.trackingToken==='string'&&/^[A-Za-z0-9_-]{43}$/.test(data.trackingToken)){
         const link=document.createElement('a');link.className='outline-button';link.textContent='پیگیری سفارش و حساب من';link.href='account.html#'+new URLSearchParams({order:data.reference,key:data.trackingToken});
-        const note=document.createElement('p');note.textContent='لینک پیگیری خصوصی را نزد خود نگه دارید. سفارش ثبت شده و هنوز پرداخت نشده است.';
+        const note=document.createElement('p');note.textContent=data.paymentStatus==='pending_review'?'لینک پیگیری خصوصی را نگه دارید؛ نتیجه بررسی پرداخت و وضعیت سفارش از همین لینک قابل مشاهده است.':'لینک پیگیری خصوصی را نزد خود نگه دارید. سفارش ثبت شده و هنوز پرداخت نشده است.';
         $('#billing-success').append(note,link);
         if(JSON.stringify(C.read(products))===JSON.stringify(lines)){C.save([]);$('#bag-count').textContent=H.number(0);}
         try{sessionStorage.removeItem('hooya-checkout-attempt');}catch{}
       }
     }catch{error('تایید ثبت اطلاعات دریافت نشد. اطلاعات فرم حفظ شده؛ دوباره تلاش کنید. تلاش مجدد، ثبت تکراری ایجاد نمی‌کند.');}
-    finally{submitting=false;button.textContent='ثبت سفارش';button.disabled=!available;form.removeAttribute('aria-busy');}
+    finally{submitting=false;button.textContent='ثبت سفارش';button.disabled=!available||receiptBusy||(paymentSettings?.enabled&&!paymentQuote);form.removeAttribute('aria-busy');}
   };
   try{products=H.validate(JSON.parse($('#catalog-snapshot')?.textContent||'null')).products;lines=C.read(products);render();$('#billing-status').textContent='';}catch{}
   async function prepareService(){
     try{
       const ready=await Promise.any(endpoints.map(async url=>{
-        const [response,session,shipping]=await Promise.all(['/health','/v1/session','/v1/shipping'].map(path=>fetch(url+path,{cache:'no-store',credentials:'same-origin',signal:AbortSignal.timeout(8000)})));
+        const [response,session,shipping,payment]=await Promise.all(['/health','/v1/session','/v1/shipping','/v1/payment-settings'].map(path=>fetch(url+path,{cache:'no-store',credentials:'same-origin',signal:AbortSignal.timeout(8000)})));
         if(!response.ok||(await response.json()).available!==true)throw Error('Service unavailable');
         const data=await session.json();
         if(!session.ok||typeof data.csrf!=='string')throw Error('Session unavailable');
         const settings=await shipping.json();
         if(!shipping.ok||!Number.isSafeInteger(settings.version)||settings.postageToman!==null&&(!Number.isSafeInteger(settings.postageToman)||settings.postageToman<0))throw Error('Shipping unavailable');
-        return {url,csrf:data.csrf,settings};
-      }));endpoint=ready.url;browserCsrf=ready.csrf;shippingSettings=ready.settings;return true;
+        const card=await payment.json();if(!payment.ok||typeof card.enabled!=='boolean')throw Error('Payment settings unavailable');
+        return {url,csrf:data.checkoutCsrf||data.csrf,settings,card};
+      }));endpoint=ready.url;browserCsrf=ready.csrf;shippingSettings=ready.settings;paymentSettings=ready.card;return true;
     }catch{return false;}
   }
   const serviceReady=prepareService();

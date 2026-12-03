@@ -24,7 +24,7 @@ async function setup(t){
  const request=async(route,data,headers={})=>{const response=await fetch(origin+route,{method:data?'POST':'GET',headers:{Origin:'https://hooyamode.ir',...(data?{'Content-Type':'application/json'}:{}),...headers},...(data?{body:JSON.stringify(data)}:{})});return {status:response.status,data:await response.json(),headers:response.headers};};
  const submit=(data=payload(),key=randomUUID())=>request('/api/customer/v1/customer-details',data,{'Idempotency-Key':key});
  const admin=(route,data)=>request('/admin/api/'+route,data,{Authorization:'test-admin','X-CSRF-Token':'test-admin-csrf'});
- return {request,submit,admin,store,sent,notifications,alerts,config:value=>config=value,advance:ms=>clock+=ms,database};
+ return {request,origin,submit,admin,store,sent,notifications,alerts,config:value=>config=value,advance:ms=>clock+=ms,database};
 }
 
 test('notification settings require the manager session and CSRF; only saved orders enqueue alerts',{skip:!enabled},async t=>{
@@ -169,4 +169,56 @@ test('unset postage is pending, deliberate zero is free, and fee checks are atom
  const stale={...order,id:randomUUID(),requestKey:randomUUID()};
  const result=await app.store('create',{key:stale.requestKey,hash:'test',order:stale,shippingVersion:1});
  assert.equal(result.shippingChanged,true);assert.equal(await app.store('get',{id:stale.id}),null);
+});
+
+
+const testCard={enabled:true,cardNumber:'6219860000000000',holderName:'حساب آزمایشی',bankName:'بانک آزمایشی'};
+const testReceipt={mime:'image/png',data:(await fs.readFile(new URL('./fixtures/payment-receipt.png',import.meta.url))).toString('base64')};
+async function paymentSetup(t){
+ const app=await setup(t);await app.admin('shipping',{postageToman:80000,version:1});await app.admin('payment-settings',{...testCard,version:1});
+ const session=await app.request('/api/customer/v1/session'),headers={Cookie:session.headers.get('set-cookie').split(';')[0],'X-CSRF-Token':session.data.checkoutCsrf};
+ const data={...payload(),deliveryMethod:'post',shippingVersion:2},quote=(await app.request('/api/customer/v1/payment-quote',{items:data.items,deliveryMethod:'post',shippingVersion:2},headers)).data;
+ const submit=(value,key=randomUUID())=>app.request('/api/customer/v1/customer-details',value,{...headers,'Idempotency-Key':key});
+ return {...app,headers,data,quote,submit};
+}
+test('card configuration and upload endpoints require the correct role and browser proof',{skip:!enabled},async t=>{
+ const app=await paymentSetup(t);
+ assert.equal((await app.request('/admin/api/payment-settings')).status,401);
+ assert.equal((await app.request('/admin/api/payment-settings',{...testCard,version:2},{Authorization:'test-admin'})).status,403);
+ assert.equal((await app.admin('payment-settings',{...testCard,cardNumber:'invalid',version:2})).status,400);
+ assert.equal((await app.request('/api/customer/v1/payment-quote',{items:app.data.items,deliveryMethod:'post',shippingVersion:2})).status,403);
+ assert.equal((await app.submit(app.data)).status,422);assert.equal((await app.store('list')).length,0);
+ assert.equal((await app.submit({...app.data,paymentQuote:app.quote.token,paymentReceipt:{mime:'image/svg+xml',data:testReceipt.data}})).status,422);
+ const tampered=app.quote.token.slice(0,-1)+(app.quote.token.endsWith('A')?'B':'A');
+ assert.equal((await app.submit({...app.data,paymentQuote:tampered,paymentReceipt:testReceipt})).status,422);assert.equal((await app.store('list')).length,0);
+});
+test('receipt, order and notification commit together; retry is idempotent and a receipt never automatically proves payment',{skip:!enabled},async t=>{
+ const app=await paymentSetup(t),data={...app.data,paymentQuote:app.quote.token,paymentReceipt:testReceipt,totalToman:1},key=randomUUID();
+ assert.equal(app.quote.totalToman,180000);
+ const submitted=await app.submit(data,key);assert.equal(submitted.status,201);assert.equal(submitted.data.paymentStatus,'pending_review');
+ const saved=await app.store('get',{id:submitted.data.reference});assert.equal(saved.status,'payment_review');assert.equal(saved.totalToman,180000);assert.equal(saved.payment.status,'pending_review');
+ assert.ok(!JSON.stringify(saved).includes(testReceipt.data));assert.equal((await app.store('receipt_get',{id:saved.id})).data,testReceipt.data);
+ assert.equal((await app.submit(data,key)).data.reference,saved.id);assert.equal((await app.store('list')).length,1);
+ assert.equal((await fetch(app.origin+'/admin/api/payment-receipt?id='+saved.id)).status,401);
+ const image=await fetch(app.origin+'/admin/api/payment-receipt?id='+saved.id,{headers:{Authorization:'test-admin'}});assert.equal(image.status,200);assert.equal(image.headers.get('content-type'),'image/png');assert.match(image.headers.get('cache-control'),/no-store/);assert.deepEqual(Buffer.from(await image.arrayBuffer()),Buffer.from(testReceipt.data,'base64'));
+ const tracked=(await app.request('/api/customer/v1/track',{id:saved.id,token:submitted.data.trackingToken})).data.order;assert.equal(tracked.payment.status,'pending_review');assert.ok(!JSON.stringify(tracked).includes(testReceipt.data));
+ let order=saved;const change=async input=>{const response=await app.admin('order',{id:order.id,version:order.version,...input});if(response.status===200)order=response.data.order;return response;};
+ assert.equal((await change({action:'payment',amountToman:100000,reference:'technical-test'})).status,409);
+ assert.equal((await change({action:'review',stockConfirmed:true,preparationDays:3,shippingEstimateToman:80000,privateNote:''})).status,200);
+ assert.equal((await change({action:'payment',amountToman:180000,reference:'technical-test'})).status,200);assert.equal(order.payment.status,'paid');assert.equal(order.payment.method,'card_transfer');assert.equal(order.status,'reviewing');assert.ok(order.payment.receipt);
+ assert.equal((await change({action:'status',status:'preparing'})).status,200);
+});
+test('an already paid signed quote remains recordable after postage/card changes and rejects another cart or recipient city',{skip:!enabled},async t=>{
+ const app=await paymentSetup(t);await app.admin('shipping',{postageToman:90000,version:2});await app.admin('payment-settings',{...testCard,holderName:'حساب آزمایشی دوم',version:2});
+ const data={...app.data,paymentQuote:app.quote.token,paymentReceipt:testReceipt};
+ assert.equal((await app.submit({...data,items:[{...data.items[0],qty:2}]})).status,422);
+ const submitted=await app.submit(data);assert.equal(submitted.status,201);const saved=await app.store('get',{id:submitted.data.reference});assert.equal(saved.totalToman,180000);assert.equal(saved.shippingFeeToman,80000);
+ assert.equal(saved.payment.holderName,testCard.holderName);
+ const fresh=await app.request('/api/customer/v1/payment-quote',{items:data.items,deliveryMethod:'post',shippingVersion:3},app.headers);const foreign={...data,deliveryMethod:'courier',shippingVersion:3,paymentQuote:fresh.data.token,billing:{...data.billing,city:'کرج'}};assert.equal((await app.submit(foreign)).status,422);
+});
+
+
+test('a failed receipt insert rolls back the order and never creates an incomplete registration',{skip:!enabled},async t=>{
+ const app=await setup(t),key=randomUUID(),order={id:randomUUID(),requestKey:key,payloadHash:'test',billing:contact,createdAt:new Date().toISOString(),version:1};
+ await assert.rejects(app.store('create',{key,hash:'test',order,receipt:{mime:'image/png',data:'not-base64!'}}));assert.equal((await app.store('list')).length,0);assert.equal(await app.store('receipt_get',{id:order.id}),null);
 });

@@ -18,10 +18,16 @@ for(const name of ['index.html','products.html','cart.html','checkout.html','abo
  html=html.replace('</body>',()=>'<script data-hooya-footer>'+footerScript.replace(/<\/script/gi,'<\\/script')+'</script>\n</body>');
  await fs.writeFile(file,html);
 }
+{
+ const file=new URL('checkout.html',docs);let html=await fs.readFile(file,'utf8');
+ html=html.replace(/<section class="billing-method card-payment"[\s\S]*?<\/section>\s*/g,'');
+ const payment=(await fs.readFile(new URL('partials/card-payment.html',docs),'utf8')).trim();
+ html=html.replace('<button id="save-customer"',()=>payment+'\n<button id="save-customer"');await fs.writeFile(file,html);
+}
 const bundles=[
  {file:'storefront-bundle.js',sources:['catalog.js','product-motion.js','product-content.js','cart.js','storefront.js','hero-slider.js'],pages:['index.html','products.html']},
  {file:'cart-bundle.js',sources:['catalog.js','cart.js','about.js','cart-page.js'],pages:['cart.html']},
- {file:'checkout-bundle.js',sources:['catalog.js','cart.js','customer-data.js','checkout-config.js','checkout.js'],pages:['checkout.html']},
+ {file:'checkout-bundle.js',sources:['catalog.js','cart.js','customer-data.js','checkout-config.js','payment-receipt.js','checkout.js'],pages:['checkout.html']},
  {file:'about-bundle.js',sources:['about.js'],pages:['about.html']},
  {file:'contact-bundle.js',sources:['about.js','contact.js'],pages:['contact.html']},
  {file:'account-bundle.js',sources:['account.js'],pages:['account.html']}
@@ -131,6 +137,9 @@ for(const name of ['index.html','products.html','cart.html','checkout.html','abo
 // Keep order management behind the same server session as the catalog editor.
 {
  const file=new URL('orders.html',adminDirectory);let html=await fs.readFile(file,'utf8');
+ const paymentSettings=(await fs.readFile(new URL('payment-settings.html',adminDirectory),'utf8')).trim();
+ html=html.replace(/<section class="panel" id="payment-settings"[\s\S]*?<\/section>\s*/g,'');
+ html=html.replace('<details class="panel sms">',()=>paymentSettings+'\n<details class="panel sms">');
  const shippingSettings=(await fs.readFile(new URL('shipping-settings.html',adminDirectory),'utf8')).trim();
  html=html.replace(/<section class="panel" id="shipping-settings"[\s\S]*?<\/section>\s*/g,'');
  html=html.replace('<details class="panel sms">',()=>shippingSettings+'\n<details class="panel sms">');

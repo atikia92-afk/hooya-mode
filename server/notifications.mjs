@@ -8,7 +8,7 @@ export function notificationMessage(order){
  return ['سفارش تازه در هویا',`کد سفارش: ${order.id}`,
   ...order.items.slice(0,10).map(item=>`${item.name} × ${number(item.qty)}`),
   `جمع کالاها: ${order.subtotalToman===null?'در انتظار تعیین قیمت':number(order.subtotalToman)+' تومان'}`,
-  `وضعیت: ${order.status==='cancelled'?'لغو شده':order.payment?.status==='paid'?'وجه دریافت شده':'ثبت شده، پرداخت نشده'}`,
+  `وضعیت: ${order.status==='cancelled'?'لغو شده':order.payment?.status==='paid'?'وجه دریافت شده':order.payment?.status==='pending_review'?'رسید دریافت شده؛ در انتظار بررسی واریز':'ثبت شده، پرداخت نشده'}`,
   `مشاهده و مدیریت: https://hooyamode.ir/admin/orders#order=${order.id}`].join('\n');
 }
 export async function sendBotMessage({channel,config,text,transport=fetch}){

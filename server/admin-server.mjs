@@ -106,7 +106,7 @@ export function createAdminServer({credentials,loginTemplate,readAdminFile,comme
   respond(response,200,body,{'Content-Type':types[file]});
  };
  const server=http.createServer({maxHeaderSize:8192},(request,response)=>handler(request,response).catch(()=>{if(!response.headersSent)respond(response,503,'سرویس ورود موقتا در دسترس نیست.');else response.end();}));
- server.requestTimeout=15000;server.headersTimeout=10000;server.keepAliveTimeout=5000;
+ server.requestTimeout=60000;server.headersTimeout=10000;server.keepAliveTimeout=5000;
  return server;
 }
 

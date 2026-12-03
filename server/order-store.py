@@ -1,5 +1,5 @@
 """Private SQLite adapter. JSON travels on stdin/stdout, never process arguments."""
-import json, os, sqlite3, sys
+import base64, json, os, sqlite3, sys
 
 os.umask(0o077)
 db_path = sys.argv[1]
@@ -16,6 +16,9 @@ CREATE TABLE IF NOT EXISTS orders (
 CREATE INDEX IF NOT EXISTS orders_phone ON orders(phone, created_at DESC);
 CREATE TABLE IF NOT EXISTS shipping_settings (id INTEGER PRIMARY KEY CHECK(id=1), postage_toman INTEGER, version INTEGER NOT NULL);
 INSERT OR IGNORE INTO shipping_settings VALUES (1,NULL,1);
+CREATE TABLE IF NOT EXISTS payment_settings (id INTEGER PRIMARY KEY CHECK(id=1), body TEXT NOT NULL);
+INSERT OR IGNORE INTO payment_settings VALUES (1,'{"enabled":false,"cardNumber":"","holderName":"","bankName":"","version":1}');
+CREATE TABLE IF NOT EXISTS payment_receipts (order_id TEXT PRIMARY KEY REFERENCES orders(id), mime TEXT NOT NULL, image BLOB NOT NULL);
 CREATE TABLE IF NOT EXISTS rates (key TEXT PRIMARY KEY, count INTEGER NOT NULL, expires INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS otp (
  id TEXT PRIMARY KEY, phone TEXT NOT NULL, hash TEXT NOT NULL, browser TEXT NOT NULL,
@@ -40,6 +43,20 @@ with db:
     elif op == 'shipping_set':
         changed = db.execute('UPDATE shipping_settings SET postage_toman=?,version=version+1 WHERE id=1 AND version=?', (data['postageToman'], data['version']))
         result = {'updated': changed.rowcount == 1}
+    elif op == 'payment_get':
+        result = json.loads(db.execute('SELECT body FROM payment_settings WHERE id=1').fetchone()['body'])
+    elif op == 'payment_set':
+        db.execute('BEGIN IMMEDIATE')
+        current = json.loads(db.execute('SELECT body FROM payment_settings WHERE id=1').fetchone()['body'])
+        if current['version'] != data['version']:
+            result = {'updated': False}
+        else:
+            settings = {**data['settings'], 'version': current['version']+1}
+            db.execute('UPDATE payment_settings SET body=? WHERE id=1', (json.dumps(settings, ensure_ascii=False),))
+            result = {'updated': True, 'settings': settings}
+    elif op == 'receipt_get':
+        row = db.execute('SELECT mime,image FROM payment_receipts WHERE order_id=?', (data['id'],)).fetchone()
+        result = {'mime': row['mime'], 'data': base64.b64encode(row['image']).decode('ascii')} if row else None
     elif op == 'create':
         db.execute('BEGIN IMMEDIATE')
         previous = db.execute('SELECT payload_hash,body FROM orders WHERE request_key=?', (data['key'],)).fetchone()
@@ -55,6 +72,9 @@ with db:
         inserted = db.execute('INSERT INTO orders VALUES (?,?,?,?,?,?,?) ON CONFLICT(request_key) DO NOTHING',
                    (order['id'], data['key'], data['hash'], order['billing']['phone'], order['createdAt'], 1, json.dumps(order, ensure_ascii=False)))
         if inserted.rowcount:
+            if data.get('receipt'):
+                receipt = data['receipt']
+                db.execute('INSERT INTO payment_receipts VALUES (?,?,?)', (order['id'], receipt['mime'], base64.b64decode(receipt['data'], validate=True)))
             for channel in data.get('channels', []):
                 if channel in ('telegram', 'bale'):
                     db.execute('INSERT OR IGNORE INTO order_notifications(order_id,channel) VALUES (?,?)', (order['id'], channel))
