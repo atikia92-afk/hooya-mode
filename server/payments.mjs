@@ -1,10 +1,18 @@
 import {createHash} from 'node:crypto';
 export const receiptLimit=3*1024*1024;
 const fail=(message,status=422)=>Object.assign(Error(message),{status});
+export function normalizeIban(value){
+ const iban=String(value??'').replace(/[\s-]/g,'').replace(/[۰-۹]/g,c=>'۰۱۲۳۴۵۶۷۸۹'.indexOf(c)).replace(/[٠-٩]/g,c=>'٠١٢٣٤٥٦٧٨٩'.indexOf(c)).toUpperCase();
+ if(!iban)return '';
+ if(!/^IR\d{24}$/.test(iban))throw fail('شماره شبا باید با IR شروع شود و ۲۴ رقم داشته باشد.',400);
+ let remainder=0;for(const digit of (iban.slice(4)+iban.slice(0,4)).replace(/[A-Z]/g,c=>String(c.charCodeAt(0)-55)))remainder=(remainder*10+Number(digit))%97;
+ if(remainder!==1)throw fail('شماره شبا معتبر نیست؛ رقم‌ها را بررسی کنید.',400);
+ return iban;
+}
 export function validateCard(input){
  const cardNumber=String(input.cardNumber||'').replace(/[\s-]/g,'').replace(/[۰-۹]/g,c=>'۰۱۲۳۴۵۶۷۸۹'.indexOf(c)),holderName=String(input.holderName||'').trim(),bankName=String(input.bankName||'').trim();
  if(typeof input.enabled!=='boolean'||!/^\d{16}$/.test(cardNumber)||holderName.length<3||holderName.length>100||bankName.length<2||bankName.length>60||/[<>\x00-\x1f]/.test(holderName+bankName))throw fail('شماره کارت، نام صاحب کارت و نام بانک را کامل و صحیح وارد کنید.',400);
- return {cardNumber,holderName,bankName,enabled:input.enabled};
+ return {cardNumber,holderName,bankName,iban:normalizeIban(input.iban),enabled:input.enabled};
 }
 export function validateReceipt(input){
  if(!input||typeof input.data!=='string'||!['image/jpeg','image/png','image/webp'].includes(input.mime)||input.data.length>Math.ceil(receiptLimit/3)*4||(input.data.length%4!==0||!/^[A-Za-z0-9+/]*={0,2}$/.test(input.data)))throw fail('تصویر رسید معتبر لازم است؛ فرمت JPG، PNG یا WebP و حداکثر ۳ مگابایت.');

@@ -69,7 +69,7 @@ export function createOrders({store,secret,readCatalog,readSmsConfig,writeSmsCon
    if(path==='/api/customer/v1/catalog'&&req.method==='GET'){const catalog=await readCatalog();json(res,200,{...catalog,products:catalog.products.filter(p=>p.status==='published')});return true;}
    if((path==='/api/customer/v1/payment-settings'||path==='/admin/api/payment-settings')&&req.method==='GET'){json(res,200,await store('payment_get'));return true;}
    if(path==='/admin/api/payment-settings'&&req.method==='POST'){
-    const input=await body(req),settings=validateCard(input);
+    const input=await body(req),current=await store('payment_get'),settings=validateCard({...input,iban:input.iban===undefined?current.iban:input.iban});
     if(!Number.isSafeInteger(input.version))throw fail('نسخه تنظیمات معتبر نیست.');
     const saved=await store('payment_set',{settings,version:input.version});
     if(!saved.updated)throw fail('تنظیمات همزمان تغییر کرده است. دوباره دریافت کنید.',409);

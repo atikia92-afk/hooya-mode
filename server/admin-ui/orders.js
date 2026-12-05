@@ -47,12 +47,12 @@
  let cardVersion=null;
  async function loadPaymentSettings(){
   $('#save-payment-settings').disabled=true;
-  try{const value=await api('payment-settings');cardVersion=value.version;$('#settings-card-number').value=value.cardNumber;$('#settings-card-holder').value=value.holderName;$('#settings-card-bank').value=value.bankName;$('#card-payment-enabled').checked=value.enabled;$('#payment-settings-result').textContent=value.enabled?'پرداخت کارت به کارت فعال است؛ تصویر رسید برای ثبت سفارش لازم است.':'پرداخت کارت به کارت غیرفعال است.';$('#save-payment-settings').disabled=false;}
+  try{const value=await api('payment-settings');cardVersion=value.version;$('#settings-card-number').value=value.cardNumber;$('#settings-card-iban').value=value.iban||'';$('#settings-card-holder').value=value.holderName;$('#settings-card-bank').value=value.bankName;$('#card-payment-enabled').checked=value.enabled;$('#payment-settings-result').textContent=value.enabled?'پرداخت کارت به کارت فعال است؛ تصویر رسید برای ثبت سفارش لازم است.':'پرداخت کارت به کارت غیرفعال است.';$('#save-payment-settings').disabled=false;}
   catch(error){$('#payment-settings-result').textContent=error.message;}
  }
  $('#reload-payment-settings').onclick=loadPaymentSettings;
  $('#payment-settings-form').onsubmit=async event=>{event.preventDefault();$('#save-payment-settings').disabled=true;
-  try{const saved=await api('payment-settings',{version:cardVersion,enabled:$('#card-payment-enabled').checked,cardNumber:$('#settings-card-number').value,holderName:$('#settings-card-holder').value,bankName:$('#settings-card-bank').value});cardVersion=saved.version;$('#payment-settings-result').textContent='تنظیمات کارت ذخیره شد.';}
+  try{const saved=await api('payment-settings',{version:cardVersion,enabled:$('#card-payment-enabled').checked,cardNumber:$('#settings-card-number').value,iban:$('#settings-card-iban').value,holderName:$('#settings-card-holder').value,bankName:$('#settings-card-bank').value});cardVersion=saved.version;$('#payment-settings-result').textContent='تنظیمات کارت ذخیره شد.';}
   catch(error){$('#payment-settings-result').textContent=error.message;}finally{$('#save-payment-settings').disabled=cardVersion===null;}
  };
  loadPaymentSettings();
