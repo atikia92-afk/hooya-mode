@@ -2,7 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import vm from 'node:vm';
-import {createHash} from 'node:crypto';
+import {createHash,randomUUID} from 'node:crypto';
 import {applyCatalogChanges} from '../server/catalog-publisher.mjs';
 const photoBytes=Buffer.from([137,80,78,71,13,10,26,10,0,0,0,13]);
 const source=await readFile(new URL('../docs/catalog.js',import.meta.url),'utf8');
@@ -71,9 +71,9 @@ async function setup(remote=clone(seed),putStatus=200,editId=null,options={}){
   function element(key){if(!elements.has(key))elements.set(key,{value:'',textContent:'',innerHTML:'',hidden:false,disabled:false,open:false,listeners:new Map(),childNodes:[{textContent:''}],classList:{add(){},remove(){},toggle(){}},reset(){},addEventListener(event,handler){this.listeners.set(event,handler);},setAttribute(){},showModal(){this.open=true;},close(){this.open=false;}});return elements.get(key);}
   const formValues={name:'A new garment',sku:'QA-NEW',kind:'vest',type:'Linen',story:'myth',tag:'Story',description:'A garment',price:'1200000',stock:'4','stock-M':'4',madeToOrder:'on',productionDays:'12',dispatchDays:'2',colors:'#aabbcc',status:'draft',...options.formValues};
   element('#sample-photo').value='0';element('#kind-filter').value='all';element('#collection-filter').value='all';element('#collection').value='mythical-creatures';element('#sort').value='newest';
-  element('#admin-csrf').value='test-session-proof';
-  const context={window:{addEventListener(){}},document:{querySelector:element,querySelectorAll:()=>[],createElement(tag){assert.equal(tag,'canvas');return {getContext:()=>({fillRect(){},drawImage(){}}),toDataURL:()=> 'data:image/webp;base64,'+Buffer.from('encoded-image-'+ ++encodedImages).toString('base64')};},addEventListener(event,handler){handlers.set(event,handler);}},Image:class{width=100;height=100;async decode(){if(options.decodeFailure)throw Error('The source image could not be decoded');}},AbortSignal,TextEncoder,TextDecoder,Intl,Date,URL,Blob,crypto:{randomUUID:()=> 'test-id'},setTimeout:()=>0,setInterval:(handler,ms)=>{timers.push({handler,ms});return 0;},clearTimeout(){},btoa:x=>Buffer.from(x,'binary').toString('base64'),atob:x=>Buffer.from(x,'base64').toString('binary'),FormData:class{get(k){if(k==='collection')return element('#collection').value;if(k.startsWith('fit-')&&editId)return seed.products.find(p=>p.id===editId).details?.sizeNotes[k.slice(4)]||'';return formValues[k]??elements.get('#'+k)?.value??'';}getAll(){if(options.sizes)return options.sizes;return editId?seed.products.find(p=>p.id===editId).sizes:['M'];}},localStorage:{getItem:k=>store.get(k)??null,setItem:(k,v)=>store.set(k,v)},fetch:async(url,options={})=>{
-    calls.push({url,options});const route=url.split('?')[0];if(setupOptions.transport){const custom=await setupOptions.transport(route,options);if(custom)return custom;}if(url==='../products.json'||url.startsWith('../products.json?v='))return {ok:true,json:async()=>clone(committedCatalog||seed)};
+  element('#admin-csrf').value=options.csrf||'test-session-proof';
+  const context={window:{addEventListener(){}},document:{querySelector:element,querySelectorAll:()=>[],createElement(tag){assert.equal(tag,'canvas');return {getContext:()=>({fillRect(){},drawImage(){}}),toDataURL:()=> options.encodedPhotos?.[encodedImages++]||'data:image/webp;base64,'+Buffer.from('encoded-image-'+ ++encodedImages).toString('base64')};},addEventListener(event,handler){handlers.set(event,handler);}},Image:class{width=100;height=100;async decode(){if(options.decodeFailure)throw Error('The source image could not be decoded');}},AbortSignal,TextEncoder,TextDecoder,Intl,Date,URL,Blob,crypto:{randomUUID},setTimeout:()=>0,setInterval:(handler,ms)=>{timers.push({handler,ms});return 0;},clearTimeout(){},btoa:x=>Buffer.from(x,'binary').toString('base64'),atob:x=>Buffer.from(x,'base64').toString('binary'),FormData:class{get(k){if(k==='collection')return element('#collection').value;if(k.startsWith('fit-')&&editId)return seed.products.find(p=>p.id===editId).details?.sizeNotes[k.slice(4)]||'';return formValues[k]??elements.get('#'+k)?.value??'';}getAll(){if(options.sizes)return options.sizes;return editId?seed.products.find(p=>p.id===editId).sizes:['M'];}},localStorage:{getItem:k=>store.get(k)??null,setItem:(k,v)=>{if(options.storageFailure)throw new DOMException('Storage quota exceeded','QuotaExceededError');store.set(k,v);}},fetch:async(url,options={})=>{
+    calls.push({url,options});const route=url.split('?')[0];if(setupOptions.transport){const custom=await setupOptions.transport(route,options,url);if(custom)return custom;}if(url==='../products.json'||url.startsWith('../products.json?v='))return {ok:true,json:async()=>clone(committedCatalog||seed)};
     if(url==='/admin/api/product-images')return {ok:true,status:201,json:async()=>({image:'assets/products/uploads/'+createHash('sha256').update(options.body).digest('hex')+'.webp'})};
     if(route==='/admin/api/catalog'&&options.method!=='POST')return {ok:true,json:async()=>({catalog:clone(setupOptions.server||committedCatalog||seed),liveCatalog:clone(committedCatalog||seed),acceptsChanges:!!setupOptions.patch})};
     if(url==='/admin/api/catalog'&&options.method==='POST'){
@@ -325,4 +325,83 @@ test('an accepted publication with a lost response is recognized on retry withou
  const options={patch:true,formValues:{price:'19900000'}};let posts=0;
  options.transport=async(url,request)=>{if(url==='/admin/api/catalog'&&request.method==='POST'){posts++;const body=JSON.parse(request.body);options.server=applyCatalogChanges(clone(seed),body.changes);options.server.version='2099-01-01T00:00:00.000Z';throw new DOMException('Fetch is aborted','AbortError');}};
  const p=seed.products.at(-1),s=await setup(clone(seed),200,p.id,options);await s.publish();assert.match(s.element('#publish-error').textContent,/محفوظ/);await s.publish();assert.equal(posts,1);assert.equal(workspace(s).baseline.products.find(x=>x.id===p.id).price,19900000);assert.match(s.element('#toast').textContent,/قبلا روی سرور ثبت/);
+});
+
+test('saving the same new-product form twice preserves its automatic code and creates one product',async()=>{
+ const s=await setup(clone(seed),200,null,{submit:false,patch:true});s.save();const first=workspace(s).catalog.products[0];
+ s.formValues.price='19900000';s.save();const w=workspace(s);assert.equal(w.catalog.products.length,seed.products.length+1);assert.equal(w.catalog.products.find(p=>p.id===first.id).sku,first.sku);assert.equal(w.catalog.products.find(p=>p.id===first.id).price,19900000);
+});
+
+test('new-product numeric fields accept Persian and Arabic digits and separators without changing zero or unknown inventory',async()=>{
+ const s=await setup(clone(seed),200,null,{formValues:{price:'۱۸٬۵۰۰٬۰۰۰',stock:'٠',productionDays:'۱۲',dispatchDays:'٢',embroideryHours:'۸۷٫۵',lengthCm:'۶۰٫۵'}}),p=workspace(s).catalog.products[0];
+ assert.equal(p.price,18500000);assert.equal(p.stock,0);assert.equal(p.productionDays,12);assert.equal(p.dispatchDays,2);assert.equal(p.details.embroideryHours,87.5);assert.equal(p.details.lengthCm,60.5);
+ const multi=await setup(clone(seed),200,null,{sizes:['M','L'],formValues:{'stock-M':'۲','stock-L':'  '}}),m=workspace(multi).catalog.products[0];assert.equal(m.stock,null);assert.deepEqual(m.sizeStock,{M:2,L:null});
+});
+
+test('a complete new product round-trips through real image storage, authenticated publication, a second device and the storefront build',async t=>{
+ const fs=await import('node:fs/promises'),{tmpdir}=await import('node:os'),path=await import('node:path'),{execFileSync}=await import('node:child_process');
+ const {createAdminServer,passwordRecord}=await import('../server/admin-server.mjs'),{createCatalogPublisher,createFileCatalogStore}=await import('../server/catalog-publisher.mjs'),{createProductImages}=await import('../server/product-images.mjs');
+ const directory=await fs.mkdtemp(path.join(tmpdir(),'hooya-new-product-'));t.after(()=>fs.rm(directory,{recursive:true,force:true}));
+ let live=clone(seed);const store=createFileCatalogStore(path.join(directory,'catalog'));await fs.mkdir(path.join(directory,'catalog'));
+ const credentials=await passwordRecord('TestManager','local-product-creation-test-2026');
+ const server=createAdminServer({credentials,loginTemplate:'<input name="csrf" value="__CSRF__">',readAdminFile:async()=>'<input id="admin-csrf" value="__LOGOUT_CSRF__">',catalogPublisher:createCatalogPublisher({store,readLive:async()=>clone(live)}),productImages:createProductImages({directory:path.join(directory,'images')})});
+ await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));t.after(()=>{server.closeAllConnections();server.close();});
+ const origin='http://127.0.0.1:'+server.address().port;
+ async function device(){
+  const cookies=new Map();const request=async(url,options={})=>{
+   const response=await fetch(origin+url,{redirect:'manual',...options,headers:{Cookie:[...cookies].map(([k,v])=>k+'='+v).join('; '),...options.headers}});
+   for(const entry of response.headers.getSetCookie()){const [key,value]=entry.split(';')[0].split('=');if(/Max-Age=0(?:;|$)/.test(entry))cookies.delete(key);else cookies.set(key,value);}return response;
+  };
+  const login=await(await request('/admin/login')).text(),csrf=login.match(/value="([^"]+)"/)[1];
+  assert.equal((await request('/admin/login',{method:'POST',headers:{Origin:'https://hooyamode.ir','Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({username:'TestManager',password:'local-product-creation-test-2026',csrf})})).status,303);
+  const page=await(await request('/admin/')).text();return {request,csrf:page.match(/value="([^"]+)"/)[1]};
+ }
+ const first=await device(),second=await device();
+ const photographs=await Promise.all(seed.products[0].images.slice(0,2).map(src=>readFile(new URL('../docs/'+src,import.meta.url))));
+ const s=await setup(clone(seed),200,null,{submit:false,csrf:first.csrf,encodedPhotos:photographs.map(bytes=>'data:image/webp;base64,'+bytes.toString('base64')),sizes:['M','L'],formValues:{name:'محصول آزمون کامل',kind:'jacket',type:'کتان و ابریشم',price:'۱۸٬۵۰۰٬۰۰۰','stock-M':'۲','stock-L':'۰',productionDays:'۱۲',dispatchDays:'۲',embroideryHours:'۸۷٫۵',lengthCm:'۶۰٫۵',colors:'#aabbcc, #112233',narrativeText:'قصه آزمون محصول جدید',narrativeQuote:'جمله برجسته آزمون',narrativeVerse:'مصرع اول\nمصرع دوم',fabric:'کتان',technique:'ابریشم‌دوزی','fit-M':'راهنمای مدیوم','fit-L':'راهنمای لارج'},transport:async(_route,options,url)=>first.request(url,options)});
+ await s.upload(photographs.map((bytes,i)=>new File([bytes],'photo-'+i+'.webp',{type:'image/webp'})));assert.equal(s.element('#form-error').textContent,'');s.cover(1);s.save();
+ assert.equal(s.element('#form-error').textContent,'');const created=workspace(s).catalog.products.find(p=>p.name==='محصول آزمون کامل');assert.ok(created);assert.equal(created.sku,'HYA-009');assert.equal(created.status,'draft');
+ await s.publish();assert.equal(s.element('#publish-error').textContent,'');let saved=await store.read(),draft=saved.products.find(p=>p.id===created.id);
+ assert.equal(draft.price,18500000);assert.deepEqual(draft.sizeStock,{M:2,L:0});assert.equal(draft.stock,2);assert.equal(draft.productionDays,12);assert.equal(draft.dispatchDays,2);assert.equal(draft.madeToOrder,true);assert.equal(draft.details.embroideryHours,87.5);assert.equal(draft.details.lengthCm,60.5);assert.equal(draft.details.fabric,'کتان');assert.equal(draft.narrative.verse,'مصرع اول\nمصرع دوم');assert.equal(draft.details.sizeNotes.M,'راهنمای مدیوم');assert.equal(draft.images.length,2);assert.equal(draft.image,draft.images[0]);
+ live={...clone(saved),products:saved.products.filter(p=>p.status==='published')};assert.ok(!live.products.some(p=>p.id===created.id));
+ await s.edit(created.id);s.formValues.status='published';s.save();await s.publish();assert.equal(s.element('#publish-error').textContent,'');saved=await store.read();const published=saved.products.find(p=>p.id===created.id);assert.equal(published.status,'published');assert.equal(saved.products.length,seed.products.length+1);
+ live={...clone(saved),products:saved.products.filter(p=>p.status==='published')};await s.refresh();assert.equal(s.element('#stat-published').textContent,contract().number(seed.products.length+1));
+ const shared=(await(await second.request('/admin/api/catalog')).json()).catalog.products.find(p=>p.id===created.id);assert.deepEqual(shared,published);
+ for(const [index,reference] of shared.images.entries()){
+  const response=await fetch(origin+'/'+reference);assert.equal(response.status,200);assert.deepEqual(Buffer.from(await response.arrayBuffer()),photographs[1-index]);
+ }
+ const build=path.join(directory,'site');await fs.mkdir(build);
+ await fs.cp(new URL('../docs/',import.meta.url),path.join(build,'docs'),{recursive:true});await fs.cp(new URL('../server/admin-ui/',import.meta.url),path.join(build,'server','admin-ui'),{recursive:true});await fs.cp(new URL('../build-storefront.mjs',import.meta.url),path.join(build,'build-storefront.mjs'));
+ const privateDraft={...clone(published),id:'private-build-draft',sku:'HYA-999',name:'پیش‌نویس خصوصی آزمون',status:'draft'};
+ await fs.writeFile(path.join(build,'docs','products.json'),JSON.stringify({...saved,products:[...saved.products,privateDraft]}));execFileSync(process.execPath,['build-storefront.mjs'],{cwd:build});
+ for(const page of ['index.html','products.html']){
+  const html=await readFile(path.join(build,'docs',page),'utf8'),snapshot=JSON.parse(html.match(/<script\b[^>]*id="catalog-snapshot"[^>]*>([\s\S]*?)<\/script>/)[1]);
+  assert.deepEqual(snapshot.products.find(p=>p.id===created.id),published);assert.ok(!snapshot.products.some(p=>p.id===privateDraft.id));assert.ok(html.includes('href="products.html?product='+created.id+'"'));assert.ok(html.includes(published.image));
+ }
+});
+
+test('new products support empty, single and full 12-photo galleries through compact publication',async()=>{
+ for(const [count,kind,collection] of [[0,'vest','persian-garden'],[1,'jacket','legendary-women'],[12,'blouse','mythical-creatures']]){
+  const s=await setup(clone(seed),200,null,{submit:false,patch:true,confirmWebsite:true,formValues:{kind,status:'published'}});s.element('#collection').value=collection;
+  if(count)await s.upload(Array.from({length:count},(_,i)=>new File([photoBytes,String(i)],'photo-'+i+'.png')));
+  assert.equal(s.element('#form-error').textContent,'');s.save();assert.equal(s.element('#form-error').textContent,'');await s.publish();await new Promise(resolve=>setImmediate(resolve));
+  const p=workspace(s).catalog.products.find(p=>!seed.products.some(old=>old.id===p.id));assert.ok(p);assert.equal(p.images.length,count);assert.equal(p.image,count?p.images[0]:'');assert.equal(p.kind,kind);assert.equal(p.collection,collection);assert.equal(p.sku,'HYA-009');assert.equal(s.element('#publish-error').textContent,'');assert.equal(s.element('#stat-published').textContent,contract().number(seed.products.length+1));
+ }
+ const limited=await setup(clone(seed),200,null,{submit:false});await limited.upload(Array.from({length:13},(_,i)=>new File([photoBytes,String(i)],'photo-'+i+'.png')));assert.match(limited.element('#form-error').textContent,/۱۲/);assert.ok(!limited.calls.some(c=>c.url==='/admin/api/product-images'));
+});
+
+test('invalid new-product fields stop save visibly and preserve the entered form',async()=>{
+ for(const [formValues,sizes,collection] of [
+  [{name:''}], [{price:'-1'}], [{price:'۱٫۵'}], [{price:'18,5'}], [{price:'18.500,50'}], [{price:'1000000000001'}],
+  [{stock:'-1'}], [{stock:'۱٫۵'}], [{stock:'1000001'}], [{dispatchDays:'۰'}], [{productionDays:'۳۶۶'}],
+  [{embroideryHours:'۰'}], [{lengthCm:'۳۰۱'}], [{colors:'#xyz123'}], [{narrativeText:'x'.repeat(8001)}], [{},[]], [{status:'published'},['M'],'']
+ ]){
+  const s=await setup(clone(seed),200,null,{submit:false,formValues,sizes});if(collection!==undefined)s.element('#collection').value=collection;s.save();
+  assert.ok(s.element('#form-error').textContent,'field must fail: '+JSON.stringify(formValues));assert.equal(workspace(s).catalog.products.length,seed.products.length);for(const [key,value] of Object.entries(formValues))assert.equal(s.formValues[key],value);assert.ok(!s.calls.some(c=>c.options.method==='POST'));
+ }
+});
+
+test('a new-product retry after browser storage fills retains one identity and can still persist the form',async()=>{
+ const options={submit:false,storageFailure:true,patch:true},s=await setup(clone(seed),200,null,options);s.save();assert.match(s.element('#toast').textContent,/ذخیره در مرورگر ممکن نشد/);assert.match(s.element('#products-region').innerHTML,/A new garment/);
+ options.storageFailure=false;s.save();const products=workspace(s).catalog.products.filter(p=>!seed.products.some(old=>old.id===p.id));assert.equal(products.length,1);assert.equal(products[0].sku,'HYA-009');assert.equal(products[0].name,'A new garment');
 });

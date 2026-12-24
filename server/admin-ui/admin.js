@@ -8,6 +8,12 @@
   let editorBaseProduct=null, conflicts=[], syncing=null, serverSynced=false, syncIssue='', lastSync='', catalogEtag='', generation=0;
   let acceptsChanges=false;
   const clone = value => JSON.parse(JSON.stringify(value));
+  const formNumber=value=>{
+    const text=String(value??'').trim();if(!text)return null;
+    let normalized=text.replace(/[۰-۹]/g,c=>String(c.charCodeAt(0)-1776)).replace(/[٠-٩]/g,c=>String(c.charCodeAt(0)-1632)).replace(/٫/g,'.');
+    if(/[\s,٬]/.test(normalized)){if(!/^[+-]?\d{1,3}(?:[\s,٬]\d{3})+(?:\.\d+)?$/.test(normalized))return NaN;normalized=normalized.replace(/[\s,٬]/g,'');}
+    return /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(normalized)?Number(normalized):NaN;
+  };
   const icon = name => `<svg aria-hidden="true"><use href="#i-${name}"/></svg>`;
   const lowStock = p => p.status !== 'archived' && (p.stock === null || p.stock < 3);
   const price = p => p.price === null ? '<span class="unset">تعیین نشده</span>' : `${num(p.price)} <small>تومان</small>`;
@@ -173,14 +179,14 @@
   }
   function readEditor() {
     const f = new FormData($('#product-form')), existing = editorBaseProduct||catalog.products.find(p=>p.id===editingId);
-    const sizes=f.getAll('size'), sizeStock=Object.fromEntries(sizes.map(s=>{const value=f.get(sizes.length===1?'stock':'stock-'+s);return [s,value===null||value===''?null:Number(value)];}));
-    const days=key=>{const value=f.get(key);return value===null||value===''?null:Number(value);};
+    const sizes=f.getAll('size'), sizeStock=Object.fromEntries(sizes.map(s=>[s,formNumber(f.get(sizes.length===1?'stock':'stock-'+s))]));
+    const days=key=>formNumber(f.get(key));
     return {
       id:editingId || 'product-'+crypto.randomUUID(), sku:existing?.sku||String(f.get('sku')||'').trim(), name:String(f.get('name')).trim(),
       kind:f.get('kind'), type:String(f.get('type')).trim(), story:existing?.story||'iran', collection:String(f.get('collection')||''), tag:String(f.get('tag')).trim(),
       ...(existing?.thumbnail&&editingImage===existing.image?{thumbnail:existing.thumbnail}:{}),
       photo:Number($('#sample-photo').value), image:editingImage, images:editingImages.slice(), colors:String(f.get('colors')).split(/[,،]/).map(s=>s.trim()).filter(Boolean),
-      description:String(f.get('description')).trim(), price:f.get('price')===''?null:Number(f.get('price')),
+      description:String(f.get('description')).trim(), price:formNumber(f.get('price')),
       stock:sizes.length&&Object.values(sizeStock).every(n=>n!==null)?Object.values(sizeStock).reduce((a,b)=>a+b,0):null,
       sizeStock, madeToOrder:f.get('madeToOrder')==='on', productionDays:days('productionDays'), dispatchDays:days('dispatchDays'),
       narrative:{text:String(f.get('narrativeText')||'').trim(),quote:String(f.get('narrativeQuote')||'').trim(),verse:String(f.get('narrativeVerse')||'').trim()},
@@ -191,13 +197,13 @@
   function editorFingerprint() { const p=readEditor(); delete p.id; return JSON.stringify(p); }
   function updatePreview() {
     const p=readEditor(); $('#preview-name').textContent=p.name||'نام محصول شما'; $('#preview-type').textContent=p.type||'جنس و هنر دوخت';
-    $('#stock').value=p.stock??'';
+    if(p.sizes.length!==1)$('#stock').value=Number.isFinite(p.stock)?p.stock:'';
     $('#stock').readOnly=p.sizes.length!==1;
     $('#stock-label').textContent=p.sizes.length>1?'موجودی کل (جمع سایزها)':'موجودی آماده (عدد)';
     $('#stock-help').textContent=p.sizes.length===1?'تعداد موجود برای '+H.sizeLabel(p.sizes[0])+'؛ صفر یعنی ناموجود و مقدار خالی یعنی نامشخص.':p.sizes.length?'موجودی هر سایز را جدا ثبت کنید؛ جمع تعدادها اینجا نمایش داده می‌شود.':'ابتدا حداقل یک سایز را انتخاب کنید.';
     $('#size-inventory').hidden=p.sizes.length<2;
     $('#edit-size-stock').hidden=p.sizes.length<2;
-    $('#preview-price').textContent=p.price===null?'قیمت تعیین نشده':num(p.price)+' تومان';
+    $('#preview-price').textContent=p.price===null?'قیمت تعیین نشده':Number.isFinite(p.price)?num(p.price)+' تومان':'قیمت معتبر وارد کنید';
     $('#save-product').innerHTML=(p.status==='published'?'ذخیره و ادامه انتشار':'ذخیره محصول')+' '+icon('check');
     $('#editor-photo').innerHTML=H.photo({...p,name:p.name||'پیش‌نمایش محصول'});
   }
@@ -230,7 +236,7 @@
   }
   function renderSizeStock(values) {
     const sizes=[...document.querySelectorAll('[name=size]:checked')].map(i=>i.value);
-    $('#size-stock').innerHTML=sizes.map(size=>`<label class="size-stock-row"><span dir="ltr">${esc(H.sizeLabel(size))}</span><input name="stock-${esc(size)}" aria-label="موجودی آماده سایز ${esc(size)}" type="number" min="0" max="1000000" step="1" value="${values[size]??''}" placeholder="نامشخص"></label>`).join('');
+    $('#size-stock').innerHTML=sizes.map(size=>`<label class="size-stock-row"><span dir="ltr">${esc(H.sizeLabel(size))}</span><input name="stock-${esc(size)}" aria-label="موجودی آماده سایز ${esc(size)}" type="text" inputmode="numeric" dir="ltr" maxlength="32" value="${esc(values[size]??'')}" placeholder="نامشخص"></label>`).join('');
     if(sizes.length===1)$('#stock').value=values[sizes[0]]??'';
   }
   document.querySelectorAll('[name=size]').forEach(input=>input.addEventListener('change',()=>{const stocks=[...document.querySelectorAll('#size-stock input')];const values=Object.fromEntries(stocks.map(i=>[i.name.slice(6),i.value]));if(stocks.length===1)values[stocks[0].name.slice(6)]=$('#stock').value;const notes=Object.fromEntries([...document.querySelectorAll('#size-notes input')].map(i=>[i.name.slice(4),i.value]));renderSizeStock(values);renderSizeNotes(notes);updatePreview();}));
@@ -255,7 +261,7 @@
       if(editingId&&!sameProduct(current,editorBaseProduct)&&!sameProduct(current,p)){
         conflicts=conflicts.filter(c=>c.id!==p.id);conflicts.push({id:p.id,local:p,remote:current||null});saveLocal();render();$('#editor').close();toast('این محصول هنگام ویرایش شما در سیستم دیگری تغییر کرد. هر دو نسخه برای بررسی نمایش داده شدند.');return;
       }
-      catalog=next; publishedMessage=''; const persisted=saveLocal(); render(); $('#editor').close(); toast(persisted?'محصول ذخیره شد. برای به‌روزرسانی سایت، تغییرها را منتشر کنید.':'ذخیره در مرورگر ممکن نشد. پیش از بستن این صفحه نسخه پشتیبان دریافت کنید.');
+      catalog=next;editingId=p.id;editorBaseProduct=clone(p);editorSnapshot=editorFingerprint(); publishedMessage=''; const persisted=saveLocal(); render(); $('#editor').close(); toast(persisted?'محصول ذخیره شد. برای به‌روزرسانی سایت، تغییرها را منتشر کنید.':'ذخیره در مرورگر ممکن نشد. پیش از بستن این صفحه نسخه پشتیبان دریافت کنید.');
       if(p.status==='published')$('#open-publish').onclick();
     } catch(error) { formError(error.message); }
   };

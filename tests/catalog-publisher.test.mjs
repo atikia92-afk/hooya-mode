@@ -149,3 +149,15 @@ test('partial product creation, deletion and removal of optional fields retain o
  assert.equal(Object.hasOwn((await app.store.read()).products.find(p=>p.id===product.id),'thumbnail'),false);
  const removed=await device.patch([{id:product.id,remove:true}],changed.version);assert.equal(removed.status,202);assert.deepEqual((await app.store.read()).products,seed.products);
 });
+
+test('all three supported photograph formats persist and are served with the matching image type',async t=>{
+ const app=await setup(t),device=app.device();await device.login();
+ for(const [source,mime,extension] of [
+  [new URL('../docs/assets/hero.jpg',import.meta.url),'image/jpeg','jpg'],
+  [new URL('fixtures/payment-receipt.png',import.meta.url),'image/png','png'],
+  [new URL('../docs/'+seed.products[0].images[0],import.meta.url),'image/webp','webp']
+ ]){
+  const bytes=await fs.readFile(source);assert.ok(bytes.length<=IMAGE_BYTES);const uploaded=await device.upload('data:'+mime+';base64,'+bytes.toString('base64'));assert.equal(uploaded.status,201);const {image}=await uploaded.json();assert.ok(image.endsWith('.'+extension));
+  const read=await device.request('/'+image);assert.equal(read.headers.get('content-type'),mime);assert.deepEqual(Buffer.from(await read.arrayBuffer()),bytes);
+ }
+});
