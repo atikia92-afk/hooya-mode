@@ -6,6 +6,7 @@
   let catalog, baseline, websiteCatalog, deploymentPending=false, statusFilter = 'all', inventoryOnly = false, view = 'table', selected = new Set(), toastTimer;
   let editingId = null, editingImage = '', editingImages = [], editorSnapshot = '', uploading = false, publishing = false, publishedMessage = '';
   let editorBaseProduct=null, conflicts=[], syncing=null, serverSynced=false, syncIssue='', lastSync='', catalogEtag='', generation=0;
+  let acceptsChanges=false;
   const clone = value => JSON.parse(JSON.stringify(value));
   const icon = name => `<svg aria-hidden="true"><use href="#i-${name}"/></svg>`;
   const lowStock = p => p.status !== 'archived' && (p.stock === null || p.stock < 3);
@@ -14,6 +15,28 @@
   const stable=value=>Array.isArray(value)?value.map(stable):value&&typeof value==='object'?Object.fromEntries(Object.keys(value).sort().map(k=>[k,stable(value[k])])):value;
   const sameValue=(a,b)=>JSON.stringify(stable(a))===JSON.stringify(stable(b));
   const sameProduct=(a,b)=>sameValue(a?Object.fromEntries(Object.entries(a).filter(([k])=>k!=='updatedAt')):null,b?Object.fromEntries(Object.entries(b).filter(([k])=>k!=='updatedAt')):null);
+  function connectionMessage(error,action){
+    if(['AbortError','TimeoutError'].includes(error?.name)||/fetch is aborted|aborted|timed? out/i.test(error?.message||''))return 'زمان '+action+' تمام شد. قیمت و تغییرهای شما در این مرورگر محفوظ است؛ اتصال را بررسی و دوباره تلاش کنید.';
+    if(error instanceof TypeError||/failed to fetch|network|load failed/i.test(error?.message||''))return 'ارتباط هنگام '+action+' قطع شد. قیمت و تغییرهای شما محفوظ است؛ اتصال را بررسی و دوباره تلاش کنید.';
+    return error?.message||'ارتباط برقرار نشد. تغییرهای شما محفوظ است.';
+  }
+  function catalogChanges(){
+    const before=new Map(baseline.products.map(p=>[p.id,p])),after=new Set(catalog.products.map(p=>p.id)),result=[];
+    for(const p of catalog.products){
+      const old=before.get(p.id);if(!old){result.push({id:p.id,product:p});continue;}
+      const set=Object.fromEntries(Object.entries(p).filter(([key,value])=>key!=='id'&&!sameValue(value,old[key]))),unset=Object.keys(old).filter(key=>key!=='id'&&!Object.hasOwn(p,key));
+      if(Object.keys(set).length||unset.length)result.push({id:p.id,set,...(unset.length?{unset}:{})});
+    }
+    for(const p of baseline.products)if(!after.has(p.id))result.push({id:p.id,remove:true});
+    return result;
+  }
+  function acceptRevision(result){
+    if(!baseline||result.version!==baseline.version||typeof result.liveVersion!=='string')throw Error('پاسخ نسخه محصولات معتبر نیست. دوباره تلاش کنید.');
+    acceptsChanges=result.acceptsChanges===true;serverSynced=true;syncIssue='';
+    deploymentPending=result.liveVersion!==baseline.version;
+    if(!deploymentPending)websiteCatalog={...clone(baseline),products:baseline.products.filter(p=>p.status==='published').map(clone)};
+    lastSync=new Intl.DateTimeFormat('fa-IR',{timeStyle:'short',timeZone:'Asia/Tehran'}).format(new Date());render();
+  }
   // Rebase local edits onto the manager's shared catalog. Conflicting products
   // display the server copy; the local copy remains recoverable until reviewed.
   function acceptServer(target,live){
@@ -344,8 +367,8 @@
   async function confirmWebsiteVersion(expected,attempt=0){
     if(baseline.version!==expected)return;
     try{
-      const response=await fetch('../products.json?v='+encodeURIComponent(expected),{cache:'no-store',signal:AbortSignal.timeout(5000)});
-      if(response.ok){const live=H.validate(await response.json());if(baseline.version!==expected)return;if(live.version===expected){websiteCatalog=live;deploymentPending=false;publishedMessage='انتشار این تغییرها در سایت تایید شد.';render();toast('انتشار در سایت تایید شد.');return;}}
+      const response=await fetch(API+'?baseVersion='+encodeURIComponent(expected),{cache:'no-store',credentials:'same-origin',signal:AbortSignal.timeout(45000)});
+      if(response.ok){const result=await response.json();if(baseline.version!==expected)return;const live=result.unchanged&&result.version===expected&&result.liveVersion===expected?{...clone(baseline),products:baseline.products.filter(p=>p.status==='published').map(clone)}:result.liveCatalog;if(live&&H.validate(live).version===expected){websiteCatalog=live;deploymentPending=false;publishedMessage='انتشار این تغییرها در سایت تایید شد.';render();toast('انتشار در سایت تایید شد.');return;}}
     }catch{}
     if(attempt<29)setTimeout(()=>confirmWebsiteVersion(expected,attempt+1),3000);
     else{publishedMessage='ارسال انجام شده، اما انتشار در سایت هنوز تایید نشده است. کمی بعد صفحه را دوباره باز کنید.';render();}
@@ -356,21 +379,23 @@
       const previousVersion=baseline.version;
       await refreshCatalog(true);
       if(conflicts.length)throw Error('نسخه جدید سرور دریافت شد. ابتدا دو نسخه محصول را در داشبورد بررسی و انتخاب کنید.');
+      if(!changes().length){$('#publish-dialog').close();toast('تغییرهای شما قبلا روی سرور ثبت شده‌اند.');if(deploymentPending)confirmWebsiteVersion(baseline.version);return;}
       if(baseline.version!==previousVersion)throw Error('تغییرهای سیستم دیگر دریافت و به فهرست اضافه شد. فهرست به‌روز را بررسی و دوباره ارسال کنید.');
-      if(!changes().length)throw Error('همه تغییرها قبلا روی سرور ثبت شده‌اند.');
       H.validate(catalog);
       generation++;
-      const response=await fetch(API,{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json','X-CSRF-Token':$('#admin-csrf').value},body:JSON.stringify({catalog,baseVersion:baseline.version}),signal:AbortSignal.timeout(15000)});
+      const submitted=clone(catalog),body=acceptsChanges?{changes:catalogChanges(),baseVersion:baseline.version}:{catalog:submitted,baseVersion:baseline.version};
+      const response=await fetch(API,{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json','X-CSRF-Token':$('#admin-csrf').value},body:JSON.stringify(body),signal:AbortSignal.timeout(60000)});
       if(response.status===401||(response.redirected&&new URL(response.url,location.href).pathname==='/admin/login')){$('#publish-login').hidden=false;throw Error('نشست مدیریت منقضی شده است. دوباره وارد شوید؛ تغییرهای محلی شما محفوظ است.');}
       let result;
-      try{result=await response.json();}catch{
+      try{result=await response.json();}catch(error){
+        if(['AbortError','TimeoutError'].includes(error.name))throw error;
         if(response.status===413)throw Error('حجم اطلاعات محصولات بیش از حد مجاز است. تعداد یا حجم عکس‌ها را کاهش دهید؛ تغییرهای محلی شما محفوظ است.');
         if([502,503,504].includes(response.status))throw Error('سرور موقتا پاسخ نمی‌دهد. کمی بعد دوباره ارسال کنید؛ تغییرهای محلی شما محفوظ است.');
         throw Error('پاسخ معتبر از سرور دریافت نشد. دوباره ارسال کنید؛ تغییرهای محلی شما محفوظ است.');
       }
       if(!response.ok){if(response.status===401)$('#publish-login').hidden=false;if(response.status===409)await refreshCatalog(true);throw Error(result.error||'ارسال انجام نشد. تغییرهای محلی شما محفوظ است.');}
-      const next=H.validate(result.catalog);websiteCatalog=H.validate(result.liveCatalog);catalog=next;baseline=clone(next);conflicts=[];catalogEtag='';saveLocal();deploymentPending=result.status!=='live';publishedMessage=deploymentPending?'تغییرها روی سرور ذخیره شدند؛ نمایش آن‌ها در سایت در حال بررسی است.':'انتشار این تغییرها در سایت تایید شد.';render();$('#publish-dialog').close();toast(deploymentPending?'تغییرها ثبت شدند. منتظر تایید انتشار روی سایت باشید.':'انتشار در سایت تایید شد.');if(deploymentPending)confirmWebsiteVersion(next.version);
-    }catch(error){$('#publish-error').textContent=error.message||'ارتباط برقرار نشد. اتصال اینترنت را بررسی کنید.';}
+      const next=H.validate(result.catalog||{...submitted,version:result.version});if(result.liveCatalog)websiteCatalog=H.validate(result.liveCatalog);else if(result.liveVersion===next.version)websiteCatalog={...clone(next),products:next.products.filter(p=>p.status==='published').map(clone)};catalog=next;baseline=clone(next);conflicts=[];catalogEtag='';saveLocal();deploymentPending=result.status!=='live';publishedMessage=deploymentPending?'تغییرها روی سرور ذخیره شدند؛ نمایش آن‌ها در سایت در حال بررسی است.':'انتشار این تغییرها در سایت تایید شد.';render();$('#publish-dialog').close();toast(deploymentPending?'تغییرها ثبت شدند. منتظر تایید انتشار روی سایت باشید.':'انتشار در سایت تایید شد.');if(deploymentPending)confirmWebsiteVersion(next.version);
+    }catch(error){$('#publish-error').textContent=connectionMessage(error,'ثبت تغییرها');}
     finally{publishing=false;renderPublishSummary();}
   };
   window.addEventListener('beforeunload',e=>{if(publishing || ($('#editor').open&&editorFingerprint()!==editorSnapshot)){e.preventDefault();e.returnValue='';}});
@@ -380,14 +405,17 @@
     const requestGeneration=generation;
     syncing=(async()=>{
       try{
-        const response=await fetch(API,{cache:'no-store',credentials:'same-origin',headers:catalogEtag?{'If-None-Match':catalogEtag}:{},signal:AbortSignal.timeout(5000)});
+        const url=baseline?API+'?baseVersion='+encodeURIComponent(baseline.version):API;
+        const response=await fetch(url,{cache:'no-store',credentials:'same-origin',headers:catalogEtag?{'If-None-Match':catalogEtag}:{},signal:AbortSignal.timeout(45000)});
         if(response.status===401){$('#publish-login').hidden=false;throw Error('نشست مدیریت منقضی شده است؛ دوباره وارد شوید. تغییرهای این مرورگر محفوظ است.');}
         if(response.status===304){syncIssue='';lastSync=new Intl.DateTimeFormat('fa-IR',{timeStyle:'short',timeZone:'Asia/Tehran'}).format(new Date());renderSyncStatus();return;}
         if(!response.ok)throw Error('دریافت نسخه مشترک انجام نشد. اتصال را بررسی و «دریافت آخرین تغییرها» را بزنید.');
-        const result=await response.json(),target=H.validate(result.catalog),live=H.validate(result.liveCatalog);
+        let result;try{result=await response.json();}catch(error){if(['AbortError','TimeoutError'].includes(error.name))throw error;throw Error('پاسخ معتبر از سرور محصولات دریافت نشد. دوباره تلاش کنید؛ تغییرهای شما محفوظ است.');}
         if(requestGeneration!==generation)return;
+        if(result.unchanged){acceptRevision(result);return;}
+        const target=H.validate(result.catalog),live=H.validate(result.liveCatalog);acceptsChanges=result.acceptsChanges===true;
         acceptServer(target,live);catalogEtag=response.headers?.get('ETag')||'';
-      }catch(error){syncIssue=error.message||'ارتباط با سرور برقرار نشد. تغییرهای محلی محفوظ است.';if(catalog)render();if(required)throw error;}
+      }catch(error){syncIssue=connectionMessage(error,'دریافت آخرین تغییرها');if(catalog)render();if(required)throw Error(syncIssue);}
       finally{syncing=null;}
     })();
     return syncing;

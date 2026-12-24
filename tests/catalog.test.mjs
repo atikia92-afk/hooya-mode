@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import vm from 'node:vm';
 import {createHash} from 'node:crypto';
+import {applyCatalogChanges} from '../server/catalog-publisher.mjs';
 const photoBytes=Buffer.from([137,80,78,71,13,10,26,10,0,0,0,13]);
 const source=await readFile(new URL('../docs/catalog.js',import.meta.url),'utf8');
 const adminSource=await readFile(new URL('../server/admin-ui/admin.js',import.meta.url),'utf8');
@@ -72,15 +73,15 @@ async function setup(remote=clone(seed),putStatus=200,editId=null,options={}){
   element('#sample-photo').value='0';element('#kind-filter').value='all';element('#collection-filter').value='all';element('#collection').value='mythical-creatures';element('#sort').value='newest';
   element('#admin-csrf').value='test-session-proof';
   const context={window:{addEventListener(){}},document:{querySelector:element,querySelectorAll:()=>[],createElement(tag){assert.equal(tag,'canvas');return {getContext:()=>({fillRect(){},drawImage(){}}),toDataURL:()=> 'data:image/webp;base64,'+Buffer.from('encoded-image-'+ ++encodedImages).toString('base64')};},addEventListener(event,handler){handlers.set(event,handler);}},Image:class{width=100;height=100;async decode(){if(options.decodeFailure)throw Error('The source image could not be decoded');}},AbortSignal,TextEncoder,TextDecoder,Intl,Date,URL,Blob,crypto:{randomUUID:()=> 'test-id'},setTimeout:()=>0,setInterval:(handler,ms)=>{timers.push({handler,ms});return 0;},clearTimeout(){},btoa:x=>Buffer.from(x,'binary').toString('base64'),atob:x=>Buffer.from(x,'base64').toString('binary'),FormData:class{get(k){if(k==='collection')return element('#collection').value;if(k.startsWith('fit-')&&editId)return seed.products.find(p=>p.id===editId).details?.sizeNotes[k.slice(4)]||'';return formValues[k]??elements.get('#'+k)?.value??'';}getAll(){if(options.sizes)return options.sizes;return editId?seed.products.find(p=>p.id===editId).sizes:['M'];}},localStorage:{getItem:k=>store.get(k)??null,setItem:(k,v)=>store.set(k,v)},fetch:async(url,options={})=>{
-    calls.push({url,options});if(setupOptions.transport){const custom=await setupOptions.transport(url,options);if(custom)return custom;}if(url==='../products.json'||url.startsWith('../products.json?v='))return {ok:true,json:async()=>clone(committedCatalog||seed)};
+    calls.push({url,options});const route=url.split('?')[0];if(setupOptions.transport){const custom=await setupOptions.transport(route,options);if(custom)return custom;}if(url==='../products.json'||url.startsWith('../products.json?v='))return {ok:true,json:async()=>clone(committedCatalog||seed)};
     if(url==='/admin/api/product-images')return {ok:true,status:201,json:async()=>({image:'assets/products/uploads/'+createHash('sha256').update(options.body).digest('hex')+'.webp'})};
-    if(url==='/admin/api/catalog'&&options.method!=='POST')return {ok:true,json:async()=>({catalog:clone(setupOptions.server||seed),liveCatalog:clone(seed)})};
+    if(route==='/admin/api/catalog'&&options.method!=='POST')return {ok:true,json:async()=>({catalog:clone(setupOptions.server||committedCatalog||seed),liveCatalog:clone(committedCatalog||seed),acceptsChanges:!!setupOptions.patch})};
     if(url==='/admin/api/catalog'&&options.method==='POST'){
       if(setupOptions.nonJson)return {ok:false,status:putStatus,json:async()=>{throw new SyntaxError('JSON.parse: unexpected character at line 1 column 1');}};
       if(putStatus>=400)return {ok:false,status:putStatus,json:async()=>({error:putStatus===401?'نشست مدیریت منقضی شده است. دوباره وارد شوید.':'ذخیره روی سرور انجام نشد.'})};
       const body=JSON.parse(options.body);if(body.baseVersion!==(setupOptions.server||remote).version)return {ok:false,status:409,json:async()=>({error:'محصولات در سیستم دیگری تغییر کرده‌اند.'})};
-      const accepted={...body.catalog,version:new Date(Date.parse(remote.version)+1).toISOString()};if(setupOptions.confirmWebsite)committedCatalog=clone(accepted);
-      return {ok:true,status:202,json:async()=>({catalog:accepted,liveCatalog:clone(seed),status:'pending'})};
+      const accepted={...(body.changes?applyCatalogChanges(setupOptions.server||remote,body.changes):body.catalog),version:new Date(Date.parse(remote.version)+1).toISOString()};if(setupOptions.confirmWebsite)committedCatalog=clone(accepted);
+      return {ok:true,status:202,json:async()=>setupOptions.patch?({version:accepted.version,liveVersion:seed.version,status:'pending'}):({catalog:accepted,liveCatalog:clone(seed),status:'pending'})};
     }
     throw Error('Unexpected request '+url);
   }};
@@ -295,4 +296,33 @@ test('publication fetches and shows newly accepted shared changes before asking 
  const options={submit:false,server:clone(seed)},s=await setup(clone(seed),200,null,options);s.save();options.server.products[1].name='تغییر تازه پیش از انتشار';options.server.version='2099-01-01T00:00:00.000Z';
  await s.publish();assert.ok(!s.calls.some(c=>c.options.method==='POST'));assert.match(s.element('#publish-error').textContent,/بررسی/);assert.match(s.element('#products-region').innerHTML,/تغییر تازه پیش از انتشار/);assert.equal(workspace(s).catalog.products.length,seed.products.length+1);
  await s.publish();const posted=JSON.parse(s.calls.find(c=>c.options.method==='POST').options.body);assert.equal(posted.baseVersion,options.server.version);assert.equal(posted.catalog.products.find(p=>p.id===seed.products[1].id).name,'تغییر تازه پیش از انتشار');
+});
+
+test('editing a price publishes a small field patch and accepts a compact acknowledgement without reuploading photographs',async()=>{
+ const p=seed.products.at(-1),s=await setup(clone(seed),200,p.id,{patch:true,formValues:{price:'19900000'}});await s.publish();
+ const posted=s.calls.find(c=>c.options.method==='POST'),body=JSON.parse(posted.options.body);assert.ok(body.changes);assert.equal(body.catalog,undefined);assert.ok(posted.options.body.length<5000);assert.ok(!posted.options.body.includes('data:image'));
+ assert.equal(body.changes[0].set.price,19900000);assert.equal(body.changes[0].set.images,undefined);assert.equal(body.changes[0].set.image,undefined);
+ const saved=workspace(s);assert.equal(saved.baseline.products.find(x=>x.id===p.id).price,19900000);assert.deepEqual(saved.catalog.products.find(x=>x.id===p.id).images,p.images);assert.equal(s.element('#publish-error').textContent,'');
+});
+
+test('an aborted preflight or POST shows a Persian recovery message and keeps the edited price for retry',async()=>{
+ for(const phase of ['read','post']){
+  let failed=false,failEnabled=true,reads=0;
+  const transport=async(url,options)=>{if(url!=='/admin/api/catalog')return;if(options.method!=='POST')reads++;if(failEnabled&&((phase==='read'&&reads>1)||(phase==='post'&&options.method==='POST'))){failed=true;throw new DOMException('Fetch is aborted','AbortError');}};
+  const p=seed.products.at(-1),s=await setup(clone(seed),200,p.id,{patch:true,transport,formValues:{price:'19900000'}});await s.publish();
+  assert.ok(failed);assert.match(s.element('#publish-error').textContent,/زمان.*تمام شد/);assert.ok(!s.element('#publish-error').textContent.includes('Fetch is aborted'));assert.equal(workspace(s).catalog.products.find(x=>x.id===p.id).price,19900000);assert.equal(s.element('#publish-submit').disabled,false);
+  failEnabled=false;await s.publish();assert.equal(s.element('#publish-error').textContent,'');assert.equal(workspace(s).baseline.products.find(x=>x.id===p.id).price,19900000);
+ }
+});
+
+test('an unchanged shared revision is a small preflight response and can confirm deployment without downloading images',async()=>{
+ const transport=async(url,options)=>{if(url==='/admin/api/catalog'&&options.method!=='POST')return {ok:true,json:async()=>({unchanged:true,version:seed.version,liveVersion:seed.version,status:'live',acceptsChanges:true})};};
+ const local=clone(seed);local.products[0].price=19900000;
+ const s=await setup(clone(seed),200,null,{submit:false,transport,saved:{catalog:local,baseline:clone(seed)}});assert.equal(s.element('#open-publish').disabled,false);await s.refresh();assert.equal(workspace(s).catalog.products[0].price,19900000);assert.ok(s.calls.some(c=>c.url.startsWith('/admin/api/catalog?baseVersion=')));
+});
+
+test('an accepted publication with a lost response is recognized on retry without sending or overwriting twice',async()=>{
+ const options={patch:true,formValues:{price:'19900000'}};let posts=0;
+ options.transport=async(url,request)=>{if(url==='/admin/api/catalog'&&request.method==='POST'){posts++;const body=JSON.parse(request.body);options.server=applyCatalogChanges(clone(seed),body.changes);options.server.version='2099-01-01T00:00:00.000Z';throw new DOMException('Fetch is aborted','AbortError');}};
+ const p=seed.products.at(-1),s=await setup(clone(seed),200,p.id,options);await s.publish();assert.match(s.element('#publish-error').textContent,/محفوظ/);await s.publish();assert.equal(posts,1);assert.equal(workspace(s).baseline.products.find(x=>x.id===p.id).price,19900000);assert.match(s.element('#toast').textContent,/قبلا روی سرور ثبت/);
 });

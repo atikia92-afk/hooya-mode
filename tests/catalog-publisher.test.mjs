@@ -37,7 +37,8 @@ async function setup(t,{failWrite=false}={}){
   }
   const post=(catalog,baseVersion=seed.version,headers={})=>request('/admin/api/catalog',{method:'POST',headers:{Origin:'https://hooyamode.ir','Content-Type':'application/json','X-CSRF-Token':csrf,...headers},body:JSON.stringify({catalog,baseVersion})});
   const upload=(image,headers={})=>request('/admin/api/product-images',{method:'POST',headers:{Origin:'https://hooyamode.ir','Content-Type':'application/json','X-CSRF-Token':csrf,...headers},body:JSON.stringify({image})});
-  return {request,login,post,upload};
+  const patch=(changes,baseVersion=seed.version,headers={})=>request('/admin/api/catalog',{method:'POST',headers:{Origin:'https://hooyamode.ir','Content-Type':'application/json','X-CSRF-Token':csrf,...headers},body:JSON.stringify({changes,baseVersion})});
+  return {request,login,post,upload,patch};
  }
  return {store,device,directory,setLive:catalog=>{live=clone(catalog);}};
 }
@@ -118,4 +119,33 @@ test('invalid and oversized image uploads fail clearly without replacing saved i
 test('a storage failure never acknowledges publication or destroys the current catalog',async t=>{
  const app=await setup(t,{failWrite:true}),device=app.device();await device.login();const changed=clone(seed);changed.products[0].price=10000000;
  const response=await device.post(changed);assert.equal(response.status,503);assert.match((await response.json()).error,/انجام نشد/);assert.equal(await app.store.read(),null);
+});
+
+test('a price edit sends only changed fields, receives a small acknowledgement and preserves all photographs',async t=>{
+ const app=await setup(t),device=app.device();await device.login();const id=seed.products.at(-1).id;
+ const changes=[{id,set:{price:19900000,updatedAt:'2026-12-24T19:00:00.000Z'}}];
+ const response=await device.patch(changes);assert.equal(response.status,202);const text=await response.text();assert.ok(text.length<300);const accepted=JSON.parse(text);assert.ok(!accepted.catalog);assert.equal(accepted.status,'pending');
+ const saved=await app.store.read(),p=saved.products.find(p=>p.id===id);assert.equal(p.price,19900000);assert.deepEqual(p.images,seed.products.at(-1).images);assert.equal(saved.version,accepted.version);
+ const poll=await device.request('/admin/api/catalog?baseVersion='+encodeURIComponent(saved.version)),pollText=await poll.text();assert.ok(pollText.length<300);assert.equal(JSON.parse(pollText).unchanged,true);assert.equal(JSON.parse(pollText).status,'pending');
+ app.setLive(saved);const deployed=await(await device.request('/admin/api/catalog?baseVersion='+encodeURIComponent(saved.version))).json();assert.equal(deployed.status,'live');assert.equal(deployed.liveVersion,saved.version);
+});
+
+test('partial publication remains authenticated, atomic and revision guarded, and a lost acknowledgement can be retried',async t=>{
+ const app=await setup(t),device=app.device(),other=app.device();const id=seed.products[0].id,changes=[{id,set:{price:12300000}}];
+ assert.equal((await device.patch(changes)).status,401);await device.login();await other.login();assert.equal((await device.patch(changes,seed.version,{'X-CSRF-Token':''})).status,403);
+ const accepted=await(await device.patch(changes)).json();
+ const retry=await(await other.patch(changes)).json();assert.equal(retry.catalog.version,accepted.version);assert.equal(retry.catalog.products[0].price,12300000);
+ assert.equal((await other.patch([{id,set:{price:99000000}}])).status,409);assert.equal((await app.store.read()).products[0].price,12300000);
+ const version=(await app.store.read()).version;
+ for(const changes of [[{id,set:{stock:-1}}],[{id,set:{id:'forged'}}],[{id,set:{price:1}},{id,set:{price:2}}],[{id,set:{sku:seed.products[1].sku}}]])assert.equal((await device.patch(changes,version)).status,422);
+ assert.equal((await app.store.read()).products[0].price,12300000);
+});
+
+test('partial product creation, deletion and removal of optional fields retain other devices data',async t=>{
+ const app=await setup(t),device=app.device();await device.login();
+ const product={...clone(seed.products[0]),id:'partial-new',sku:'HYA-099'};
+ const added=await(await device.patch([{id:product.id,product}])).json();assert.equal((await app.store.read()).products.length,seed.products.length+1);
+ const changed=await(await device.patch([{id:product.id,unset:['thumbnail'],set:{price:12000000}}],added.version)).json();
+ assert.equal(Object.hasOwn((await app.store.read()).products.find(p=>p.id===product.id),'thumbnail'),false);
+ const removed=await device.patch([{id:product.id,remove:true}],changed.version);assert.equal(removed.status,202);assert.deepEqual((await app.store.read()).products,seed.products);
 });
