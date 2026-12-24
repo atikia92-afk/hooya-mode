@@ -2,6 +2,8 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import vm from 'node:vm';
+import {createHash} from 'node:crypto';
+const photoBytes=Buffer.from([137,80,78,71,13,10,26,10,0,0,0,13]);
 const source=await readFile(new URL('../docs/catalog.js',import.meta.url),'utf8');
 const adminSource=await readFile(new URL('../server/admin-ui/admin.js',import.meta.url),'utf8');
 const seed=JSON.parse(await readFile(new URL('../docs/products.json',import.meta.url),'utf8'));
@@ -69,8 +71,9 @@ async function setup(remote=clone(seed),putStatus=200,editId=null,options={}){
   const formValues={name:'A new garment',sku:'QA-NEW',kind:'vest',type:'Linen',story:'myth',tag:'Story',description:'A garment',price:'1200000',stock:'4','stock-M':'4',madeToOrder:'on',productionDays:'12',dispatchDays:'2',colors:'#aabbcc',status:'draft',...options.formValues};
   element('#sample-photo').value='0';element('#kind-filter').value='all';element('#collection-filter').value='all';element('#collection').value='mythical-creatures';element('#sort').value='newest';
   element('#admin-csrf').value='test-session-proof';
-  const context={window:{addEventListener(){}},document:{querySelector:element,querySelectorAll:()=>[],createElement(tag){assert.equal(tag,'canvas');return {getContext:()=>({fillRect(){},drawImage(){}}),toDataURL:()=> 'data:image/webp;base64,'+Buffer.from('encoded-image-'+ ++encodedImages).toString('base64')};},addEventListener(event,handler){handlers.set(event,handler);}},Image:class{width=100;height=100;async decode(){}},AbortSignal,TextEncoder,TextDecoder,Intl,Date,URL,Blob,crypto:{randomUUID:()=> 'test-id'},setTimeout:()=>0,setInterval:(handler,ms)=>{timers.push({handler,ms});return 0;},clearTimeout(){},btoa:x=>Buffer.from(x,'binary').toString('base64'),atob:x=>Buffer.from(x,'base64').toString('binary'),FormData:class{get(k){if(k==='collection')return element('#collection').value;if(k.startsWith('fit-')&&editId)return seed.products.find(p=>p.id===editId).details?.sizeNotes[k.slice(4)]||'';return formValues[k]??elements.get('#'+k)?.value??'';}getAll(){if(options.sizes)return options.sizes;return editId?seed.products.find(p=>p.id===editId).sizes:['M'];}},localStorage:{getItem:k=>store.get(k)??null,setItem:(k,v)=>store.set(k,v)},fetch:async(url,options={})=>{
+  const context={window:{addEventListener(){}},document:{querySelector:element,querySelectorAll:()=>[],createElement(tag){assert.equal(tag,'canvas');return {getContext:()=>({fillRect(){},drawImage(){}}),toDataURL:()=> 'data:image/webp;base64,'+Buffer.from('encoded-image-'+ ++encodedImages).toString('base64')};},addEventListener(event,handler){handlers.set(event,handler);}},Image:class{width=100;height=100;async decode(){if(options.decodeFailure)throw Error('The source image could not be decoded');}},AbortSignal,TextEncoder,TextDecoder,Intl,Date,URL,Blob,crypto:{randomUUID:()=> 'test-id'},setTimeout:()=>0,setInterval:(handler,ms)=>{timers.push({handler,ms});return 0;},clearTimeout(){},btoa:x=>Buffer.from(x,'binary').toString('base64'),atob:x=>Buffer.from(x,'base64').toString('binary'),FormData:class{get(k){if(k==='collection')return element('#collection').value;if(k.startsWith('fit-')&&editId)return seed.products.find(p=>p.id===editId).details?.sizeNotes[k.slice(4)]||'';return formValues[k]??elements.get('#'+k)?.value??'';}getAll(){if(options.sizes)return options.sizes;return editId?seed.products.find(p=>p.id===editId).sizes:['M'];}},localStorage:{getItem:k=>store.get(k)??null,setItem:(k,v)=>store.set(k,v)},fetch:async(url,options={})=>{
     calls.push({url,options});if(setupOptions.transport){const custom=await setupOptions.transport(url,options);if(custom)return custom;}if(url==='../products.json'||url.startsWith('../products.json?v='))return {ok:true,json:async()=>clone(committedCatalog||seed)};
+    if(url==='/admin/api/product-images')return {ok:true,status:201,json:async()=>({image:'assets/products/uploads/'+createHash('sha256').update(options.body).digest('hex')+'.webp'})};
     if(url==='/admin/api/catalog'&&options.method!=='POST')return {ok:true,json:async()=>({catalog:clone(setupOptions.server||seed),liveCatalog:clone(seed)})};
     if(url==='/admin/api/catalog'&&options.method==='POST'){
       if(setupOptions.nonJson)return {ok:false,status:putStatus,json:async()=>{throw new SyntaxError('JSON.parse: unexpected character at line 1 column 1');}};
@@ -103,17 +106,45 @@ test('saving a new product replaces a repeated or empty manual code; editing pre
 });
 test('multiple uploaded photographs append, can become the cover and can be removed individually',async()=>{
  const original=seed.products[0],s=await setup(clone(seed),200,original.id,{submit:false});
- await s.upload([new File(['first'],'first.png',{type:'image/png'}),new File(['second'],'second.jpg',{type:'image/jpeg'})]);
+ await s.upload([new File([photoBytes,'first'],'first.png',{type:'image/png'}),new File([photoBytes,'second'],'second.jpg',{type:'image/jpeg'})]);
  assert.equal(s.element('#form-error').textContent,'');s.cover(4);s.remove(2);s.save();
  const p=JSON.parse([...s.store.values()][0]).catalog.products.find(p=>p.id===original.id);
- assert.equal(p.images.length,4);assert.equal(p.image,p.images[0]);assert.match(p.image,/^data:image\/webp/);assert.equal(p.images[1],original.images[0]);assert.equal(p.thumbnail,undefined);
+ assert.equal(p.images.length,4);assert.equal(p.image,p.images[0]);assert.match(p.image,/^assets\/products\/uploads\//);assert.equal(p.images[1],original.images[0]);assert.equal(p.thumbnail,undefined);
  assert.equal(s.element('#save-product').disabled,false);assert.equal(s.element('#image-file').value,'');
 });
 test('a failed image batch preserves the previous gallery and restores the save button',async()=>{
  const p=seed.products[0],s=await setup(clone(seed),200,p.id,{submit:false});
- await s.upload([new File(['first'],'first.png',{type:'image/png'}),new File(['invalid'],'invalid.txt',{type:'text/plain'})]);
+ await s.upload([new File([photoBytes,'first'],'first.png',{type:'image/png'}),new File(['invalid'],'invalid.txt',{type:'text/plain'})]);
  assert.match(s.element('#form-error').textContent,/invalid.txt/);assert.equal(s.element('#save-product').disabled,false);assert.equal(s.element('#image-file').disabled,false);
  s.save();const saved=JSON.parse([...s.store.values()][0]).catalog.products.find(x=>x.id===p.id);assert.deepEqual(saved.images,p.images);
+});
+
+test('photos append above the former catalog limit using server references, including an empty or generic MIME type',async()=>{
+ const server=clone(seed);server.padding='x'.repeat(900000);const p=seed.products[0],s=await setup(clone(seed),200,p.id,{submit:false,server});
+ await s.upload([new File([photoBytes,'first'],'phone-photo.png'),new File([photoBytes,'second'],'second.png',{type:'application/octet-stream'})]);
+ assert.equal(s.element('#form-error').textContent,'');s.save();
+ const saved=workspace(s).catalog.products.find(x=>x.id===p.id);assert.equal(saved.images.length,p.images.length+2);assert.ok(saved.images.slice(-2).every(src=>src.startsWith('assets/products/uploads/')));
+ for(const call of s.calls.filter(c=>c.url==='/admin/api/product-images')){assert.equal(call.options.credentials,'same-origin');assert.equal(call.options.headers['X-CSRF-Token'],'test-session-proof');}
+ assert.ok(!JSON.stringify(workspace(s)).includes('test-session-proof'));
+});
+
+test('bad, unsupported and oversized original photos explain the file problem and leave previous photos intact',async()=>{
+ for(const [file,options,message] of [
+  [new File([],'empty.jpg'),{},/خالی/],
+  [{size:21*1024*1024,name:'large.jpg'},{},/۲۰ مگابایت/],
+  [new File(['0000ftypheic'],'iphone.heic'),{},/به JPG/],
+  [new File([photoBytes],'damaged.png'),{decodeFailure:true},/ناقص یا خراب/]
+ ]){
+  const p=seed.products[0],s=await setup(clone(seed),200,p.id,{submit:false,...options});await s.upload([file]);assert.match(s.element('#form-error').textContent,message);assert.ok(!s.calls.some(c=>c.url==='/admin/api/product-images'));s.save();assert.deepEqual(workspace(s).catalog.products.find(x=>x.id===p.id).images,p.images);assert.equal(s.element('#save-product').disabled,false);
+ }
+});
+
+test('network, expired session and non-JSON upload errors preserve form data and allow retry',async()=>{
+ for(const failure of ['network','expired','html']){
+  const transport=async url=>{if(url!=='/admin/api/product-images')return;if(failure==='network')throw Error('Failed to fetch');if(failure==='html')return {ok:false,status:413,json:async()=>{throw Error('Unexpected token <');}};return {ok:false,status:401,json:async()=>({error:'نشست مدیریت منقضی شده است. دوباره وارد شوید.'})};};
+  const p=seed.products[0],s=await setup(clone(seed),200,p.id,{submit:false,transport});s.formValues.type='زیرعنوان محفوظ';await s.upload([new File([photoBytes],'photo.png')]);
+  assert.match(s.element('#form-error').textContent,failure==='expired'?/نشست/:failure==='html'?/حجم/:/ارتباط/);assert.ok(!s.element('#form-error').textContent.includes('Unexpected token'));assert.equal(s.element('#image-file').disabled,false);s.save();const saved=workspace(s).catalog.products.find(x=>x.id===p.id);assert.deepEqual(saved.images,p.images);assert.equal(saved.type,'زیرعنوان محفوظ');
+ }
 });
 test('an empty required name fails visibly without discarding the form',async()=>{
  const s=await setup(clone(seed),200,null,{submit:false});s.formValues.name='';s.save();assert.match(s.element('#form-error').textContent,/نام/);assert.deepEqual(JSON.parse([...s.store.values()][0]).catalog,seed);

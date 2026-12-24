@@ -1,5 +1,6 @@
 /* Shared product contract for the storefront and the editor. No credentials live here. */
 (() => {
+  const catalogByteLimit=4*1024*1024;
   const kinds = {vest:'وست', jacket:'کت', blouse:'شومیز'};
   const stories = {myth:'شاهنامه و اساطیر', horse:'اسب و سوارکاری', folk:'روایت‌های اقوام', iran:'نمادهای ایران'};
   const collections = {'persian-garden':'باغ ایرانی','legendary-women':'زنان افسانه ای','mythical-creatures':'موجودات اساطیری'};
@@ -69,7 +70,7 @@
       if (p.createdAt!==undefined && (typeof p.createdAt!=='string'||!Number.isFinite(Date.parse(p.createdAt)))) throw Error('تاریخ ایجاد محصول معتبر نیست.');
       if (typeof p.updatedAt !== 'string' || !Number.isFinite(Date.parse(p.updatedAt))) throw Error('تاریخ محصول معتبر نیست.');
     }
-    if (new TextEncoder().encode(JSON.stringify(catalog)).length > 900000) throw Error('حجم کاتالوگ زیاد است. برای عکس‌ها از لینک تصویر استفاده کنید یا تعداد تصاویر را کاهش دهید.');
+    if (new TextEncoder().encode(JSON.stringify(catalog)).length > catalogByteLimit) throw Error('حجم اطلاعات محصولات از ۴ مگابایت بیشتر است. عکس‌ها را از گزینه انتخاب عکس آپلود کنید تا جداگانه ذخیره شوند.');
     return catalog;
   }
   async function loadCatalog(){
@@ -87,7 +88,7 @@
     const full=imageUrl(photoSource)+(instant?'?v='+preview.version:'');
     return photoSource && safeImage(photoSource) ? `<img class="product-photo custom-photo ${extra}" src="${escape(instant?preview.data:full)}"${instant?' data-full-src="'+escape(full)+'"':''} alt="${escape(p.name)}" loading="lazy">` : `<div class="product-photo photo-${p.photo} ${extra}" role="img" aria-label="${escape(p.name)}"></div>`;
   }
-  const api = {nextSku,sizeLabels,sizeLabel,detailFields,contentOf,newest,latest,kinds, stories, collections, collectionOf, statuses, escape, normalize, number, safeImage, imageUrl, images, validate,loadCatalog, photo};
+  const api = {catalogByteLimit,nextSku,sizeLabels,sizeLabel,detailFields,contentOf,newest,latest,kinds, stories, collections, collectionOf, statuses, escape, normalize, number, safeImage, imageUrl, images, validate,loadCatalog, photo};
   if(typeof window!=='undefined')window.Hooya=api;
   if(typeof module!=='undefined'&&module.exports)module.exports=api;
 })();

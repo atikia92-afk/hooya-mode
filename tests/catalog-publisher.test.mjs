@@ -5,6 +5,8 @@ import os from 'node:os';
 import path from 'node:path';
 import {createAdminServer,passwordRecord} from '../server/admin-server.mjs';
 import {createCatalogPublisher,createFileCatalogStore} from '../server/catalog-publisher.mjs';
+import {createProductImages,IMAGE_BYTES} from '../server/product-images.mjs';
+import H from '../docs/catalog.js';
 
 const seed=JSON.parse(await fs.readFile(new URL('../docs/products.json',import.meta.url),'utf8'));
 const clone=x=>JSON.parse(JSON.stringify(x));
@@ -15,7 +17,8 @@ async function setup(t,{failWrite=false}={}){
  t.after(()=>fs.rm(directory,{recursive:true,force:true}));
  const store=createFileCatalogStore(directory);let live=clone(seed);
  const publisher=createCatalogPublisher({store:failWrite?{read:()=>store.read(),write:async()=>{throw Error('disk unavailable');}}:store,readLive:async()=>clone(live)});
- const server=createAdminServer({credentials,loginTemplate:'<input name="csrf" value="__CSRF__">',readAdminFile:async()=>'<input id="admin-csrf" value="__LOGOUT_CSRF__">',catalogPublisher:publisher});
+ const productImages=createProductImages({directory:path.join(directory,'images')});
+ const server=createAdminServer({credentials,loginTemplate:'<input name="csrf" value="__CSRF__">',readAdminFile:async()=>'<input id="admin-csrf" value="__LOGOUT_CSRF__">',catalogPublisher:publisher,productImages});
  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
  t.after(()=>{server.closeAllConnections();server.close();});
  const origin='http://127.0.0.1:'+server.address().port;
@@ -33,7 +36,8 @@ async function setup(t,{failWrite=false}={}){
    csrf=(await(await request('/admin/')).text()).match(/value="([^"]+)"/)[1];
   }
   const post=(catalog,baseVersion=seed.version,headers={})=>request('/admin/api/catalog',{method:'POST',headers:{Origin:'https://hooyamode.ir','Content-Type':'application/json','X-CSRF-Token':csrf,...headers},body:JSON.stringify({catalog,baseVersion})});
-  return {request,login,post};
+  const upload=(image,headers={})=>request('/admin/api/product-images',{method:'POST',headers:{Origin:'https://hooyamode.ir','Content-Type':'application/json','X-CSRF-Token':csrf,...headers},body:JSON.stringify({image})});
+  return {request,login,post,upload};
  }
  return {store,device,directory,setLive:catalog=>{live=clone(catalog);}};
 }
@@ -78,7 +82,38 @@ test('authenticated polling returns no body while unchanged and detects both edi
 test('invalid catalogs, duplicate codes, and oversized bodies never enter the publication queue',async t=>{
  const app=await setup(t),device=app.device();await device.login();
  for(const mutate of [p=>p.stock=-1,p=>p.image='javascript:alert(1)',p=>p.sku=seed.products[1].sku]){const bad=clone(seed);mutate(bad.products[0]);assert.equal((await device.post(bad)).status,422);}
- const oversized=clone(seed);oversized.filler='x'.repeat(960000);assert.equal((await device.post(oversized)).status,413);assert.equal(await app.store.read(),null);
+ const oversized=clone(seed);oversized.filler='x'.repeat(H.catalogByteLimit+65536);assert.equal((await device.post(oversized)).status,413);assert.equal(await app.store.read(),null);
+});
+
+test('legacy catalogs above 900 kB publish while uploaded photographs remain small file references',async t=>{
+ const app=await setup(t),device=app.device();await device.login();
+ const changed=clone(seed);changed.filler='x'.repeat(1000000);changed.products[0].price=12300000;
+ const response=await device.post(changed);assert.equal(response.status,202);assert.equal((await response.json()).catalog.products[0].price,12300000);
+});
+
+test('product image upload requires a manager and CSRF; file references survive publication and another device',async t=>{
+ const app=await setup(t),first=app.device(),second=app.device(),guest=app.device();
+ const bytes=await fs.readFile(new URL('fixtures/payment-receipt.png',import.meta.url)),image='data:image/png;base64,'+bytes.toString('base64');
+ assert.equal((await guest.upload(image)).status,401);await first.login();await second.login();
+ assert.equal((await first.upload(image,{'X-CSRF-Token':''})).status,403);assert.equal((await first.upload(image,{Origin:'https://foreign.example'})).status,403);
+ const response=await first.upload(image);assert.equal(response.status,201);const {image:reference}=await response.json();assert.match(reference,/^assets\/products\/uploads\/[a-f0-9]{64}\.png$/);
+ assert.equal((await(await first.upload(image)).json()).image,reference);assert.equal((await fs.readdir(path.join(app.directory,'images'))).length,1);
+ const photo=await guest.request('/'+reference);assert.equal(photo.status,200);assert.equal(photo.headers.get('content-type'),'image/png');assert.deepEqual(Buffer.from(await photo.arrayBuffer()),bytes);
+ const head=await guest.request('/'+reference,{method:'HEAD'});assert.equal(head.status,200);assert.equal(await head.text(),'');
+ const cached=await guest.request('/'+reference,{headers:{'If-None-Match':head.headers.get('etag')}});assert.equal(cached.status,304);
+ const changed=clone(seed);changed.products[0].image=reference;changed.products[0].images=[reference];delete changed.products[0].thumbnail;
+ assert.equal((await first.post(changed)).status,202);assert.equal((await(await second.request('/admin/api/catalog')).json()).catalog.products[0].image,reference);
+ assert.deepEqual(await fs.readFile(path.join(app.directory,'images',path.basename(reference))),bytes);
+ assert.equal((await guest.request('/assets/products/uploads/not-an-image.webp')).status,404);
+});
+
+test('invalid and oversized image uploads fail clearly without replacing saved images',async t=>{
+ const app=await setup(t),device=app.device();await device.login();
+ for(const image of ['data:image/svg+xml;base64,PHN2Zy8+', 'data:image/png;base64,ZmFrZQ==','data:image/jpeg;base64,'+Buffer.from('not jpeg data').toString('base64')]){
+  const response=await device.upload(image);assert.equal(response.status,422);assert.ok((await response.json()).error);
+ }
+ const oversized='data:image/png;base64,'+Buffer.alloc(IMAGE_BYTES+1).toString('base64');assert.equal((await device.upload(oversized)).status,413);
+ assert.deepEqual(await fs.readdir(app.directory),[]);
 });
 test('a storage failure never acknowledges publication or destroys the current catalog',async t=>{
  const app=await setup(t,{failWrite:true}),device=app.device();await device.login();const changed=clone(seed);changed.products[0].price=10000000;

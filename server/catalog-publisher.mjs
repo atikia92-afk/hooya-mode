@@ -51,7 +51,7 @@ export function createCatalogPublisher({store,readLive,now=Date.now}){
    if(req.headers['x-csrf-token']!==session.csrf)throw error(403,'درخواست انتشار معتبر نیست. صفحه را دوباره باز کنید.');
    if(!/^application\/json(?:;|$)/i.test(req.headers['content-type']||''))throw error(415,'فرمت درخواست معتبر نیست.');
    let size=0;const chunks=[];
-   for await(const chunk of req){size+=chunk.length;if(size>950000)throw error(413,'حجم کاتالوگ بیش از حد مجاز است.');chunks.push(chunk);}
+   for await(const chunk of req){size+=chunk.length;if(size>H.catalogByteLimit+65536)throw error(413,'حجم اطلاعات محصولات بیش از حد مجاز است.');chunks.push(chunk);}
    let body;try{body=JSON.parse(Buffer.concat(chunks).toString('utf8'));validate(body.catalog);}catch(e){throw error(422,e.message?.startsWith('Unexpected')?'اطلاعات محصولات معتبر نیست.':e.message||'اطلاعات محصولات معتبر نیست.');}
    const result=await serial(async()=>{
     const before=await current();
