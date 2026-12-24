@@ -21,3 +21,13 @@ dialog{border:1px solid var(--line);background:#fff;color:var(--ink);border-radi
 .editor .field>label,.editor .size-field legend,.editor .image-heading h3{font-size:.875rem;color:#626d53}.editor .field input,.editor .field textarea,.editor .field select{font-size:1rem}.editor .help{font-size:.8rem;color:#748065}.editor .upload-control{font-size:.875rem;min-height:44px}
 .editor .editor-aside .field>input{font-size:.875rem}.editor .dialog-footer>span{font-size:.8rem;color:#717d61}
 .editor .dialog-footer{flex-wrap:wrap}.editor .dialog-footer #form-error:not(:empty){flex:0 0 100%;margin:0 0 4px}.editor .was-validated input:invalid,.editor .was-validated select:invalid,.editor .was-validated textarea:invalid{border-color:#b76655;background:#fff8f5}
+@media(max-width:600px){
+  .editor .form-row{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .editor .field,.editor select{min-width:0}
+  .editor select{max-width:100%}
+  .editor .size-stock-row input,.editor .editor-aside .field>input{font-size:16px}
+  .editor .gallery-remove,.editor .size-field span{min-height:44px}
+  .editor .dialog-footer{padding-bottom:max(17px,env(safe-area-inset-bottom))}
+  .editor #form-error:not(:empty){overflow-wrap:anywhere;max-height:25dvh;overflow-y:auto}
+  .publish-dialog .change-list strong{overflow-wrap:anywhere}
+}

@@ -1,4 +1,10 @@
 'use strict';
+function adminTimeout(ms){
+  if(typeof AbortSignal.timeout==='function')return AbortSignal.timeout(ms);
+  const controller=new AbortController();
+  setTimeout(()=>controller.abort(),ms);
+  return controller.signal;
+}
 (() => {
   const H = window.Hooya, $ = s => document.querySelector(s), esc = H.escape, num = H.number;
   const STORAGE = 'hooya-catalog-workspace-v1';
@@ -283,6 +289,7 @@
   });
   $('#remove-image').onclick=async()=>{if(!uploading&&await ask('استفاده از تصویر نمونه؟','همه عکس‌های این ویرایش از محصول کنار گذاشته می‌شوند.','استفاده از نمونه')){setGallery([]);$('#image-url').value='';$('#image-file').value='';}};
   $('#sample-photo').onchange=updatePreview;
+  let canvasType;
   async function encodeImage(file){
     const label='«'+file.name+'»: ';
     if(!file.size)throw Error(label+'فایل خالی است. عکس اصلی را دوباره انتخاب کنید.');
@@ -290,25 +297,46 @@
     let bytes;try{bytes=new Uint8Array(await file.slice(0,12).arrayBuffer());}catch{throw Error(label+'فایل از روی دستگاه خوانده نشد. عکس را روی دستگاه ذخیره و دوباره انتخاب کنید.');}
     const ascii=(start,end)=>String.fromCharCode(...bytes.slice(start,end));
     const supported=(bytes[0]===255&&bytes[1]===216&&bytes[2]===255)||[137,80,78,71,13,10,26,10].every((b,i)=>bytes[i]===b)||(ascii(0,4)==='RIFF'&&ascii(8,12)==='WEBP');
-    if(!supported){if(/\.(heic|heif)$/i.test(file.name)||ascii(4,8)==='ftyp')throw Error(label+'این فرمت در این مرورگر باز نمی‌شود. عکس را به JPG تبدیل و دوباره انتخاب کنید.');throw Error(label+'فایل عکس JPG، PNG یا WebP نیست. فایل اصلی عکس را انتخاب کنید.');}
-    const url=URL.createObjectURL(file);
+    const heif=ascii(4,8)==='ftyp'&&/^(heic|heix|heim|heis|mif1)$/.test(ascii(8,12));
+    if(!supported&&!heif)throw Error(label+'فایل عکس JPG، PNG، WebP یا HEIC نیست. فایل اصلی عکس را انتخاب کنید.');
+    // Let the device decode HEIF locally. Only the re-encoded photo is uploaded.
+    const source=heif&&!/^image\/hei[cf]$/i.test(file.type)?file.slice(0,file.size,'image/heic'):file;
+    const url=URL.createObjectURL(source),image=new Image();
+    let canvas;
     try{
-      const image=new Image();image.src=url;try{await image.decode();}catch{throw Error(label+'مرورگر نتوانست عکس را باز کند؛ فایل ممکن است ناقص یا خراب باشد. عکس را دوباره به JPG یا PNG ذخیره کنید.');}
+      image.src=url;
+      try{await image.decode();}catch{
+        if(heif)throw Error(label+'مرورگر نتوانست این عکس HEIC را باز کند. آن را به JPG تبدیل و دوباره انتخاب کنید.');
+        throw Error(label+'مرورگر نتوانست عکس را باز کند. فایل ممکن است ناقص یا خراب باشد. عکس را دوباره به JPG یا PNG ذخیره کنید.');
+      }
       if(!image.width||!image.height||image.width*image.height>100000000)throw Error(label+'ابعاد عکس بیش از حد بزرگ یا نامعتبر است. نسخه کوچک‌تری انتخاب کنید.');
-      const canvas=document.createElement('canvas'),ctx=canvas.getContext('2d');
+      canvas=document.createElement('canvas');
+      const ctx=canvas.getContext('2d');
       if(!ctx)throw Error(label+'آماده‌سازی عکس در این مرورگر ممکن نشد. مرورگر را به‌روز کنید و دوباره تلاش کنید.');
+      // Probe once at one pixel to avoid encoding full-size PNGs on JPEG-only devices.
+      if(!canvasType){
+        canvas.width=canvas.height=1;
+        canvasType=canvas.toDataURL('image/webp').startsWith('data:image/webp;')?'image/webp':'image/jpeg';
+      }
       for(const dimension of [1800,1400,1000]){
         const scale=Math.min(1,dimension/Math.max(image.width,image.height));canvas.width=Math.max(1,Math.round(image.width*scale));canvas.height=Math.max(1,Math.round(image.height*scale));
         ctx.fillStyle='#fff';ctx.fillRect(0,0,canvas.width,canvas.height);ctx.drawImage(image,0,0,canvas.width,canvas.height);
-        for(const quality of [.86,.76,.64]){let encoded=canvas.toDataURL('image/webp',quality);if(!encoded.startsWith('data:image/webp;'))encoded=canvas.toDataURL('image/jpeg',quality);if(encoded.length<=1300000&&/^data:image\/(webp|jpeg);base64,/.test(encoded))return encoded;}
+        for(const quality of [.86,.76,.64]){
+          const encoded=canvas.toDataURL(canvasType,quality);
+          if(encoded.length<=1300000&&/^data:image\/(webp|jpeg);base64,/.test(encoded))return encoded;
+        }
       }
       throw Error('«'+file.name+'»: حجم تصویر هنوز زیاد است. عکس کوچک‌تری انتخاب کنید یا لینک آن را وارد کنید.');
     }catch(error){if(error.message?.startsWith(label))throw error;throw Error(label+'آماده‌سازی عکس انجام نشد. نسخه JPG یا PNG دیگری انتخاب کنید؛ اطلاعات فرم محفوظ است.');}
-    finally{URL.revokeObjectURL(url);}
+    finally{
+      if(canvas)canvas.width=canvas.height=0;
+      image.removeAttribute?.('src');
+      URL.revokeObjectURL(url);
+    }
   }
-  async function uploadImage(file){
-    const image=await encodeImage(file);let response;
-    try{response=await fetch('/admin/api/product-images',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json','X-CSRF-Token':$('#admin-csrf').value},body:JSON.stringify({image}),signal:AbortSignal.timeout(60000)});}
+  async function uploadImage(file,image){
+    let response;
+    try{response=await fetch('/admin/api/product-images',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json','X-CSRF-Token':$('#admin-csrf').value},body:JSON.stringify({image}),signal:adminTimeout(60000)});}
     catch{throw Error('«'+file.name+'»: ارتباط هنگام آپلود قطع شد یا زمان ارسال تمام شد. اتصال را بررسی و دوباره انتخاب کنید؛ اطلاعات فرم محفوظ است.');}
     let result;try{result=await response.json();}catch{throw Error('«'+file.name+'»: '+(response.status===413?'سرور حجم این عکس را نپذیرفت. نسخه کوچک‌تری انتخاب کنید.':'پاسخ معتبر از سرور عکس دریافت نشد. دوباره تلاش کنید؛ اطلاعات فرم محفوظ است.'));}
     if(!response.ok)throw Error('«'+file.name+'»: '+(result.error||'ذخیره عکس روی سرور انجام نشد. دوباره تلاش کنید.'));
@@ -320,13 +348,30 @@
     uploading=true;$('#save-product').disabled=true;$('#image-file').disabled=true;$('#add-image-url').disabled=true;$('#image-url').disabled=true;$('#remove-image').disabled=true;$('#form-error').textContent='';renderGallery();
     try {
       if(editingImages.length+files.length>12)throw Error('هر محصول حداکثر ۱۲ عکس دارد. اکنون '+num(editingImages.length)+' عکس ثبت شده است.');
-      const added=[];
-      for(const [index,file] of files.entries()){$('#gallery-status').textContent='در حال آماده‌سازی و آپلود عکس '+num(index+1)+' از '+num(files.length)+'…';added.push(await uploadImage(file));}
+      const added=[],errors=[];
+      for(const [index,file] of files.entries()){
+        $('#gallery-status').textContent='در حال آماده‌سازی و آپلود عکس '+num(index+1)+' از '+num(files.length)+'…';
+        let image;
+        try{image=await encodeImage(file);}catch(error){errors.push(error.message);continue;}
+        // A failed connection or expired session needs attention before more requests.
+        try{added.push(await uploadImage(file,image));}catch(error){errors.unshift(error.message);break;}
+      }
+      const missing=files.length-added.length;
+      const failure=(missing>1?num(missing)+' عکس اضافه نشد. ':'')+(errors[0]||'');
+      if(!added.length)throw Error(failure);
       const next=[...new Set([...editingImages,...added])];
       const candidate=readEditor();candidate.image=next[0]||'';candidate.images=next;delete candidate.thumbnail;
       const current=clone(catalog);current.products=current.products.filter(p=>p.id!==editingId);current.products.push(candidate);
       if(new TextEncoder().encode(JSON.stringify(current)).length>H.catalogByteLimit)throw Error('حجم اطلاعات محصولات بیشتر از ۴ مگابایت است. عکس‌ها روی سرور محفوظ‌اند؛ اطلاعات محصول را بررسی کنید.');
-      setGallery(next);$('#gallery-status').textContent=num(added.length)+' عکس روی سرور ذخیره و به گالری اضافه شد. محصول را ذخیره و تغییرها را منتشر کنید.';
+      const count=next.length-editingImages.length,duplicates=added.length-count;
+      setGallery(next);
+      $('#gallery-status').textContent=[
+        count?num(count)+' عکس به گالری اضافه شد.':'',
+        duplicates?num(duplicates)+' عکس تکراری بود.':'',
+        missing?num(missing)+' عکس اضافه نشد.':'',
+        count&&!missing?'محصول را ذخیره و تغییرها را منتشر کنید.':''
+      ].filter(Boolean).join(' ');
+      if(missing)formError(failure);
     } catch(error) { $('#gallery-status').textContent='افزودن عکس انجام نشد؛ عکس‌های قبلی حفظ شدند.';formError(error.message); }
     finally { uploading=false;$('#save-product').disabled=false;$('#image-file').disabled=false;$('#image-file').value='';$('#add-image-url').disabled=false;$('#image-url').disabled=false;$('#remove-image').disabled=false;renderGallery(); }
   };
@@ -373,7 +418,7 @@
   async function confirmWebsiteVersion(expected,attempt=0){
     if(baseline.version!==expected)return;
     try{
-      const response=await fetch(API+'?baseVersion='+encodeURIComponent(expected),{cache:'no-store',credentials:'same-origin',signal:AbortSignal.timeout(45000)});
+      const response=await fetch(API+'?baseVersion='+encodeURIComponent(expected),{cache:'no-store',credentials:'same-origin',signal:adminTimeout(45000)});
       if(response.ok){const result=await response.json();if(baseline.version!==expected)return;const live=result.unchanged&&result.version===expected&&result.liveVersion===expected?{...clone(baseline),products:baseline.products.filter(p=>p.status==='published').map(clone)}:result.liveCatalog;if(live&&H.validate(live).version===expected){websiteCatalog=live;deploymentPending=false;publishedMessage='انتشار این تغییرها در سایت تایید شد.';render();toast('انتشار در سایت تایید شد.');return;}}
     }catch{}
     if(attempt<29)setTimeout(()=>confirmWebsiteVersion(expected,attempt+1),3000);
@@ -390,7 +435,7 @@
       H.validate(catalog);
       generation++;
       const submitted=clone(catalog),body=acceptsChanges?{changes:catalogChanges(),baseVersion:baseline.version}:{catalog:submitted,baseVersion:baseline.version};
-      const response=await fetch(API,{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json','X-CSRF-Token':$('#admin-csrf').value},body:JSON.stringify(body),signal:AbortSignal.timeout(60000)});
+      const response=await fetch(API,{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json','X-CSRF-Token':$('#admin-csrf').value},body:JSON.stringify(body),signal:adminTimeout(60000)});
       if(response.status===401||(response.redirected&&new URL(response.url,location.href).pathname==='/admin/login')){$('#publish-login').hidden=false;throw Error('نشست مدیریت منقضی شده است. دوباره وارد شوید؛ تغییرهای محلی شما محفوظ است.');}
       let result;
       try{result=await response.json();}catch(error){
@@ -412,7 +457,7 @@
     syncing=(async()=>{
       try{
         const url=baseline?API+'?baseVersion='+encodeURIComponent(baseline.version):API;
-        const response=await fetch(url,{cache:'no-store',credentials:'same-origin',headers:catalogEtag?{'If-None-Match':catalogEtag}:{},signal:AbortSignal.timeout(45000)});
+        const response=await fetch(url,{cache:'no-store',credentials:'same-origin',headers:catalogEtag?{'If-None-Match':catalogEtag}:{},signal:adminTimeout(45000)});
         if(response.status===401){$('#publish-login').hidden=false;throw Error('نشست مدیریت منقضی شده است؛ دوباره وارد شوید. تغییرهای این مرورگر محفوظ است.');}
         if(response.status===304){syncIssue='';lastSync=new Intl.DateTimeFormat('fa-IR',{timeStyle:'short',timeZone:'Asia/Tehran'}).format(new Date());renderSyncStatus();return;}
         if(!response.ok)throw Error('دریافت نسخه مشترک انجام نشد. اتصال را بررسی و «دریافت آخرین تغییرها» را بزنید.');
@@ -447,7 +492,7 @@
  let fetchingOrders=false;
  async function refreshOrderBadge(){
   if(document.hidden||fetchingOrders)return;fetchingOrders=true;
-  try{const response=await fetch('/admin/api/order-counts',{cache:'no-store',credentials:'same-origin',signal:AbortSignal.timeout(5000)});if(!response.ok)throw Error('Orders unavailable');const {unread,counts={}}=await response.json();if(!Number.isSafeInteger(unread))return;
+  try{const response=await fetch('/admin/api/order-counts',{cache:'no-store',credentials:'same-origin',signal:adminTimeout(5000)});if(!response.ok)throw Error('Orders unavailable');const {unread,counts={}}=await response.json();if(!Number.isSafeInteger(unread))return;
    for(const id of ['nav-orders','top-orders']){const link=document.getElementById(id);if(link)link.textContent=unread?'سفارش ها · '+new Intl.NumberFormat('fa-IR').format(unread)+' تازه':'سفارش ها';}
    const notice=document.getElementById('dashboard-orders-copy');if(notice)notice.textContent=new Intl.NumberFormat('fa-IR').format((counts.received||0)+(counts.payment_review||0))+' سفارش ثبت شده برای بررسی · '+new Intl.NumberFormat('fa-IR').format(unread)+' سفارش دیده نشده';
   }catch{const notice=document.getElementById?.('dashboard-orders-copy');if(notice)notice.textContent='ارتباط با سفارش ها برقرار نشد؛ برای بررسی یا تلاش دوباره، بخش سفارش ها را باز کنید.';}finally{fetchingOrders=false;}
