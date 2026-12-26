@@ -3,7 +3,7 @@
   const H=window.Hooya, esc=H.escape, $=s=>document.querySelector(s);
   const P=window.HooyaProductContent,C=window.HooyaCart,isCatalog=$('#main').dataset.catalog==='full';
   let products=[], bag=[], currentFilter='all',currentCollection='',query='',selectedSize='M',activeProduct=null,galleryIndex=0,toastTimer,loadError=false;
-  const baseTitle=document.title||'جهان هویا | هویا',productHref=id=>'products.html?product='+encodeURIComponent(id),productLink=id=>new URL(productHref(id),window.location.href).href;
+  const baseTitle=document.title||'جهان هویا | هویا',productHref=id=>'products.html?product='+encodeURIComponent(id),productLink=id=>new URL(productHref(id),'https://hooyamode.ir/').href;
   const price=p=>p.price===null?'برای اطلاعات بیشتر با هویا در ارتباط باشید':H.number(p.price)+' تومان';
   function render(){
     const matching=products.filter(p=>(currentFilter==='all'||p.kind===currentFilter)&&(!currentCollection||H.collectionOf(p)===currentCollection)&&(!query||H.normalize(p.name+' '+p.type+' '+p.tag+' '+p.description+' '+JSON.stringify(H.contentOf(p))+' '+(H.collections[H.collectionOf(p)]||'')).includes(H.normalize(query))));

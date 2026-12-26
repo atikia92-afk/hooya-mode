@@ -3,14 +3,14 @@ import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import vm from 'node:vm';
 const seed=JSON.parse(await readFile(new URL('../docs/products.json',import.meta.url),'utf8'));
-async function setup({search='',home=false,clipboard=true}={}){
+async function setup({search='',home=false,clipboard=true,origin='https://hooyamode.ir'}={}){
  const nodes=new Map(),events=new Map(),windowEvents=new Map(),copied=[];
  const element=key=>{
   if(!nodes.has(key))nodes.set(key,{dataset:{},value:'',textContent:'',innerHTML:'',hidden:false,open:false,listeners:new Map(),classList:{add(){},remove(){},toggle(){}},setAttribute(){},append(){},focus(){this.focused=true;},select(){this.selected=true;},showModal(){this.open=true;},close(){this.open=false;this.listeners.get('close')?.();},addEventListener(name,handler){this.listeners.set(name,handler);}});
   return nodes.get(key);
  };
  element('#catalog-snapshot').textContent=JSON.stringify(seed);element('#main').dataset.catalog=home?'':'full';
- const initial='https://hooyamode.ir/'+(home?'':'products.html')+search,entries=[{url:initial,state:null}];let index=0;
+ const initial=origin+'/'+(home?'':'products.html')+search,entries=[{url:initial,state:null}];let index=0;
  const window={location:new URL(initial),addEventListener:(name,handler)=>windowEvents.set(name,handler)};
  window.history={get state(){return entries[index].state;},pushState(state,unused,url){entries.splice(index+1);entries.push({state,url:String(url)});index++;window.location=new URL(url,window.location);},replaceState(state,unused,url){entries[index]={state,url:String(url)};window.location=new URL(url,window.location);},back(){if(index){index--;window.location=new URL(entries[index].url);windowEvents.get('popstate')?.();}},forward(){if(index+1<entries.length){index++;window.location=new URL(entries[index].url);windowEvents.get('popstate')?.();}}};
  const context={window,document:{title:'محصولات | هویا',querySelector:element,querySelectorAll:()=>[],createElement:()=>({}),addEventListener:(name,handler)=>events.set(name,handler)},navigator:{clipboard:{writeText:async value=>{if(!clipboard)throw Error('Unavailable');copied.push(value);}}},localStorage:{getItem:()=>null,setItem(){}},TextEncoder,Intl,URL,URLSearchParams,setTimeout:()=>0,clearTimeout(){}};
@@ -36,7 +36,7 @@ test('a newly published product absent from the embedded snapshot opens after th
  assert.equal(app.element('#product-dialog').open,true);assert.match(app.element('#product-dialog').innerHTML,/لباس تازه هویا/);
 });
 test('copied product links are absolute, specific and independent of the listing filters or home page',async()=>{
- const app=await setup({home:true});app.click('[data-product]',{dataset:{product:'horse-tishter'}});app.click('#copy-product-link',{});await new Promise(setImmediate);
+ const app=await setup({home:true,origin:'http://127.0.0.1:4173'});app.click('[data-product]',{dataset:{product:'horse-tishter'}});app.click('#copy-product-link',{});await new Promise(setImmediate);
  assert.equal(app.copied[0],'https://hooyamode.ir/products.html?product=horse-tishter');assert.equal(app.element('#product-share-status').textContent,'لینک محصول کپی شد.');await app.refresh();
 });
 test('modified product clicks retain native open-in-new-tab behavior and unavailable products show a clear message',async()=>{
