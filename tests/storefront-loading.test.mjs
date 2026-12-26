@@ -19,7 +19,7 @@ for(const listing of [
   };
   element('#catalog-snapshot').textContent=JSON.stringify(seed);
   if(listing.full)element('#main').dataset.catalog='full';
-  const context={window:{location:{href:'https://hooyamode.ir/'+listing.search,search:listing.search},addEventListener(){}},
+  const context={window:{history:{pushState(){}},location:{href:'https://hooyamode.ir/'+listing.search,search:listing.search},addEventListener(){}},
     document:{querySelector:element,querySelectorAll:()=>[],createElement:()=>({}),addEventListener:(key,fn)=>handlers.set(key,fn)},
     localStorage:{getItem:()=>null,setItem(){}},TextEncoder,Intl,URL,URLSearchParams,
     setTimeout:()=>0,clearTimeout(){}};
