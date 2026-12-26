@@ -9,7 +9,7 @@ const baleMark=(await fs.readFile(new URL('assets/icons/bale.svg',docs),'utf8'))
 const socials=(await fs.readFile(new URL('partials/social-links.html',docs),'utf8')).replace(/<img src="assets\/icons\/bale.svg"[^>]*>/,()=>baleMark);
 const footer=(await fs.readFile(new URL('partials/footer.html',docs),'utf8')).replace('{{SOCIAL_LINKS}}',()=>socials);
 const footerScript=(await fs.readFile(new URL('footer.js',docs),'utf8')).replaceAll('\r\n','\n');
-for(const name of ['index.html','products.html','cart.html','checkout.html','about.html','contact.html','account.html']){
+for(const name of ['index.html','products.html','product.html','cart.html','checkout.html','about.html','contact.html','account.html']){
  const file=new URL(name,docs);let html=await fs.readFile(file,'utf8');
  const compact=['checkout.html','account.html'].includes(name)?'<footer class="footer-mini"><div><span>هویا · روایت هایی برای پوشیدن</span><a href="contact.html">ارتباط با هویا</a></div>'+socials+'</footer>':footer;
  html=html.replace(/<footer\b[^>]*>[\s\S]*?<\/footer>\s*/,()=>compact.trim()+'\n');
@@ -25,7 +25,8 @@ for(const name of ['index.html','products.html','cart.html','checkout.html','abo
  html=html.replace('<button id="save-customer"',()=>payment+'\n<button id="save-customer"');await fs.writeFile(file,html);
 }
 const bundles=[
- {file:'storefront-bundle.js',sources:['catalog.js','product-motion.js','product-content.js','cart.js','storefront.js','hero-slider.js'],pages:['index.html','products.html']},
+ {file:'product-page-bundle.js',sources:['catalog.js','cart.js','product-content.js','product-page.js'],pages:['product.html']},
+ {file:'storefront-bundle.js',sources:['catalog.js','product-motion.js','cart.js','storefront.js','hero-slider.js'],pages:['index.html','products.html']},
  {file:'cart-bundle.js',sources:['catalog.js','cart.js','about.js','cart-page.js'],pages:['cart.html']},
  {file:'checkout-bundle.js',sources:['catalog.js','cart.js','customer-data.js','checkout-config.js','payment-receipt.js','checkout.js'],pages:['checkout.html']},
  {file:'about-bundle.js',sources:['about.js'],pages:['about.html']},
@@ -68,12 +69,13 @@ vm.runInNewContext(await fs.readFile(new URL('catalog.js',docs),'utf8'),contract
 const H=contract.window.Hooya;
 H.validate(catalog);
 function productCard(p){
- const href='products.html?product='+encodeURIComponent(p.id),name=H.escape(p.name);
+ const href='product.html?product='+encodeURIComponent(p.id),name=H.escape(p.name);
  const price=(p.price===null?'':H.number(p.price)+' تومان')+(p.stock===0?' · ناموجود':'');
  return `<article class="product-card"><div class="product-image-wrap"><a class="product-view" href="${href}" aria-label="مشاهده ${name}">${H.photo(p)}</a><a class="product-quick" href="${href}" aria-label="انتخاب ${name}">+</a></div><div class="product-meta"><div><a class="product-name" href="${href}">${name}</a></div></div><div class="product-bottom"><span class="catalog-price">${H.escape(price)}</span><a href="${href}">داستان این لباس ←</a></div></article>`;
 }
 for(const name of ['index.html','products.html']){
  const file=new URL(name,docs);let html=await fs.readFile(file,'utf8');
+ html=html.replace(/<dialog\b[^>]*\bid="(?:product-dialog|added-dialog)"[^>]*>[\s\S]*?<\/dialog>\s*/g,'');
  const start=html.indexOf('<div class="product-grid" id="product-grid">'),end=html.indexOf('<p class="empty-state"',start);
  if(start<0||end<0)throw new Error('Missing product grid in '+name);
  const products=name==='index.html'?H.latest(catalog.products,4):H.newest(catalog.products);
@@ -81,7 +83,7 @@ for(const name of ['index.html','products.html']){
  await fs.writeFile(file,html);
 }
 const snapshot='<script id="catalog-snapshot" type="application/json">'+JSON.stringify(catalog).replaceAll('<','\\u003c')+'</script>\n';
-for(const name of ['index.html','products.html','cart.html','checkout.html']){
+for(const name of ['index.html','products.html','product.html','cart.html','checkout.html']){
  const file=new URL(name,docs);let html=await fs.readFile(file,'utf8');
  html=html.replace(/<script\b[^>]*\bid="catalog-snapshot"[^>]*>[\s\S]*?<\/script>\s*/g,'');
  html=html.replace(/<script\b(?=[^>]*data-hooya-bundle=)/,()=>snapshot+'<script');
@@ -114,7 +116,7 @@ try{const saved=JSON.parse(await fs.readFile(new URL('image-previews.json',docs)
  try{const hash=createHash('sha256').update(await fs.readFile(new URL(name,docs))).digest('hex');if(hash===value.sha256)previews[name]={data:value.data,version:hash.slice(0,12)};}catch{}
 }}catch{}
 const mediaScript=(await fs.readFile(new URL('site-media.js',docs),'utf8')).replaceAll('\r\n','\n');
-for(const name of ['index.html','products.html','cart.html','checkout.html','about.html','contact.html','account.html']){
+for(const name of ['index.html','products.html','product.html','cart.html','checkout.html','about.html','contact.html','account.html']){
  const file=new URL(name,docs);let html=await fs.readFile(file,'utf8');
  html=html.replace(/<script data-hooya-(?:previews|media)>[\s\S]*?<\/script>\s*/g,'');
  html=html.replace(/<script\b[\s\S]*?<\/script>|<img\b[^>]*>/g,tag=>{
@@ -129,7 +131,8 @@ for(const name of ['index.html','products.html','cart.html','checkout.html','abo
   tag=tag.replace(/ data-full-background="[^"]*"/,'');return tag.replace(/style="[^"]*"/,()=>`data-full-background="${source}?v=${preview.version}" style="background-image:url('${preview.data}')"`);
  });
  if(name==='index.html')html=html.replace(/<link rel="preload"[^>]*as="image"[^>]*>/g,'');
- const script='<script data-hooya-media>'+mediaScript.replace(/<\/script/gi,'<\\/script')+'</script>\n';
+ const productPreviews=name==='product.html'?'<script data-hooya-previews>window.HooyaImagePreviews='+JSON.stringify(Object.fromEntries(Object.entries(previews).filter(([source])=>catalog.products.some(p=>H.images(p).includes(source))))).replaceAll('<','\\u003c')+';</script>\n':'';
+ const script=productPreviews+'<script data-hooya-media>'+mediaScript.replace(/<\/script/gi,'<\\/script')+'</script>\n';
  // Previews must exist before the catalog renderer executes.
  html=html.replace(/<script\b(?=[^>]*data-hooya-bundle=)/,()=>script+'<script');
  await fs.writeFile(file,html);
@@ -156,7 +159,7 @@ for(const name of ['index.html','products.html','cart.html','checkout.html','abo
  if(!admin.includes('id="top-orders"'))admin=admin.replace('<div class="topbar-end">','<div class="topbar-end"><a class="button secondary" id="top-orders" href="/admin/orders">سفارش ها</a>');
  await fs.writeFile(home,admin);
 }
-for(const name of ['index.html','products.html','cart.html','checkout.html','about.html','contact.html']){
+for(const name of ['index.html','products.html','product.html','cart.html','checkout.html','about.html','contact.html']){
  const file=new URL(name,docs);let html=await fs.readFile(file,'utf8');
  if(!html.includes('data-account-header'))html=html.replace('<a class="icon-button bag-button" id="bag-open"','<a class="icon-button" data-account-header href="account.html" aria-label="حساب من و پیگیری سفارش"><svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="3.5"/><path d="M5 21v-2a7 7 0 0 1 14 0v2"/></svg></a><a class="icon-button bag-button" id="bag-open"');
  if(!html.includes('data-account-link'))html=html.replace(/(<h[23][^>]*>ارتباط با هویا<\/h[23]>)/, '$1<a href="account.html" data-account-link>حساب من و پیگیری سفارش</a>');

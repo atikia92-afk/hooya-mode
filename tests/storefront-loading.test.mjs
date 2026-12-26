@@ -8,7 +8,7 @@ for(const listing of [
  {name:'catalog',search:'',full:true},
  {name:'collection',search:'?collection=mythical-creatures',full:true},
  {name:'search',search:'?q='+encodeURIComponent('وست'),full:true}
-])test(listing.name+' shows newest products immediately and after refresh, with a working product dialog',async()=>{
+])test(listing.name+' shows newest products immediately and after refresh, with native links to standalone product pages',async()=>{
   const seed=JSON.parse(await readFile(new URL('../docs/products.json',import.meta.url),'utf8'));
   const nodes=new Map(),handlers=new Map();
   const element=key=>{
@@ -34,9 +34,11 @@ for(const listing of [
   const rendered=()=>[...element('#product-grid').innerHTML.matchAll(/class="product-view" data-product="([^"]+)"/g)].map(match=>match[1]);
   assert.deepEqual(rendered(),ids);
   if(!listing.full)assert.equal(rendered().length,4);
-  handlers.get('click')({target:{closest:selector=>selector==='[data-product]'?{dataset:{product:'horse-tishter'}}:null}});
-  assert.equal(element('#product-dialog').open,true);
-  assert.match(element('#product-dialog').innerHTML,/وست اسب تیشتر/);
+  let intercepted=false;
+  handlers.get('click')({preventDefault(){intercepted=true;},target:{closest:selector=>selector==='[data-product]'?{dataset:{product:'horse-tishter'}}:null}});
+  assert.equal(intercepted,false);
+  assert.ok(!nodes.has('#product-dialog'));
+  assert.match(element('#product-grid').innerHTML,/href="product.html\?product=/);
   finishRefresh(seed);
   await pending;
   assert.deepEqual(rendered(),ids);

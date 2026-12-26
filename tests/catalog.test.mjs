@@ -422,7 +422,7 @@ test('a complete new product round-trips through real image storage, authenticat
  await fs.writeFile(path.join(build,'docs','products.json'),JSON.stringify({...saved,products:[...saved.products,privateDraft]}));execFileSync(process.execPath,['build-storefront.mjs'],{cwd:build});
  for(const page of ['index.html','products.html']){
   const html=await readFile(path.join(build,'docs',page),'utf8'),snapshot=JSON.parse(html.match(/<script\b[^>]*id="catalog-snapshot"[^>]*>([\s\S]*?)<\/script>/)[1]);
-  assert.deepEqual(snapshot.products.find(p=>p.id===created.id),published);assert.ok(!snapshot.products.some(p=>p.id===privateDraft.id));assert.ok(html.includes('href="products.html?product='+created.id+'"'));assert.ok(html.includes(published.image));
+  assert.deepEqual(snapshot.products.find(p=>p.id===created.id),published);assert.ok(!snapshot.products.some(p=>p.id===privateDraft.id));assert.ok(html.includes('href="product.html?product='+created.id+'"'));assert.ok(html.includes(published.image));
  }
 });
 
