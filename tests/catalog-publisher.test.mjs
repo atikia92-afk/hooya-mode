@@ -1,5 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
+import {randomUUID} from 'node:crypto';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -37,8 +38,11 @@ async function setup(t,{failWrite=false}={}){
   }
   const post=(catalog,baseVersion=seed.version,headers={})=>request('/admin/api/catalog',{method:'POST',headers:{Origin:'https://hooyamode.ir','Content-Type':'application/json','X-CSRF-Token':csrf,...headers},body:JSON.stringify({catalog,baseVersion})});
   const upload=(image,headers={})=>request('/admin/api/product-images',{method:'POST',headers:{Origin:'https://hooyamode.ir','Content-Type':'application/json','X-CSRF-Token':csrf,...headers},body:JSON.stringify({image})});
+  const uploadPart=(upload,offset,total,body,headers={})=>request('/admin/api/product-images?'+new URLSearchParams({upload,offset,total}),{
+   method:'POST',headers:{Origin:'https://hooyamode.ir','Content-Type':'image/jpeg','X-CSRF-Token':csrf,...headers},body
+  });
   const patch=(changes,baseVersion=seed.version,headers={})=>request('/admin/api/catalog',{method:'POST',headers:{Origin:'https://hooyamode.ir','Content-Type':'application/json','X-CSRF-Token':csrf,...headers},body:JSON.stringify({changes,baseVersion})});
-  return {request,login,post,upload,patch};
+  return {request,login,post,upload,uploadPart,patch};
  }
  return {store,device,directory,setLive:catalog=>{live=clone(catalog);}};
 }
@@ -106,6 +110,73 @@ test('product image upload requires a manager and CSRF; file references survive 
  assert.equal((await first.post(changed)).status,202);assert.equal((await(await second.request('/admin/api/catalog')).json()).catalog.products[0].image,reference);
  assert.deepEqual(await fs.readFile(path.join(app.directory,'images',path.basename(reference))),bytes);
  assert.equal((await guest.request('/assets/products/uploads/not-an-image.webp')).status,404);
+});
+
+test('two large photos resume independently and repeated parts never duplicate a gallery file',async t=>{
+ const app=await setup(t),device=app.device(),guest=app.device();await device.login();
+ async function sendPhoto(file){
+  const bytes=await fs.readFile(new URL('../docs/assets/'+file,import.meta.url)),id=randomUUID();
+  let reference;
+  for(let offset=0;offset<bytes.length;offset+=65536){
+   const part=bytes.subarray(offset,offset+65536),next=offset+part.length,final=next===bytes.length;
+   const send=()=>device.uploadPart(id,offset,bytes.length,part);
+   const response=await send();assert.equal(response.status,final?201:202);
+   const result=await response.json();
+   if(final){reference=result.image;assert.match(reference,/^assets\/products\/uploads\/[a-f0-9]{64}\.jpg$/);}
+   else{assert.equal(result.nextOffset,next);assert.equal(result.image,undefined);}
+   // The server accepted the bytes, but the phone never received the acknowledgement.
+   if(offset===65536||final){
+    const replay=await send();assert.equal(replay.status,response.status);
+    const repeated=await replay.json();
+    if(final)assert.equal(repeated.image,reference);else assert.equal(repeated.nextOffset,next);
+   }
+  }
+  const photo=await guest.request('/'+reference);assert.equal(photo.status,200);
+  assert.equal(photo.headers.get('content-type'),'image/jpeg');assert.deepEqual(Buffer.from(await photo.arrayBuffer()),bytes);
+  return reference;
+ }
+ const images=await Promise.all(['hero.jpg','craft.jpg'].map(sendPhoto));
+ assert.notEqual(images[0],images[1]);
+ assert.deepEqual((await fs.readdir(path.join(app.directory,'images'))).sort(),images.map(image=>path.basename(image)).sort());
+ assert.equal(await app.store.read(),null);
+});
+
+test('only the originating manager session can resume a partial photo, even after rejected writes',async t=>{
+ const app=await setup(t),first=app.device(),other=app.device(),id=randomUUID();
+ const bytes=await fs.readFile(new URL('fixtures/payment-receipt.png',import.meta.url)),headers={'Content-Type':'image/png'};
+ const part=(device,offset,body,extra={})=>device.uploadPart(id,offset,bytes.length,body,{...headers,...extra});
+ const head=bytes.subarray(0,2048),tail=bytes.subarray(head.length);
+ assert.equal((await part(first,0,head)).status,401);await first.login();await other.login();
+ assert.equal((await part(first,0,head,{'X-CSRF-Token':''})).status,403);
+ assert.equal((await part(first,0,head,{Origin:'https://foreign.example'})).status,403);
+ assert.equal((await part(first,0,head)).status,202);
+ const crossSession=await part(other,head.length,tail);
+ assert.equal(crossSession.status,409);assert.equal((await crossSession.json()).nextOffset,0);
+ assert.equal((await part(first,0,Buffer.alloc(head.length))).status,409);
+ assert.equal((await part(first,head.length+1,tail.subarray(1))).status,409);
+ const files=await fs.readdir(path.join(app.directory,'images')).catch(e=>{if(e.code==='ENOENT')return [];throw e;});
+ assert.deepEqual(files,[]);
+ const complete=await part(first,head.length,tail);assert.equal(complete.status,201);
+ const {image}=await complete.json();
+ assert.deepEqual(Buffer.from(await(await other.request('/'+image)).arrayBuffer()),bytes);
+});
+
+test('resumable uploads reject malformed ranges, oversized parts and incorrectly labelled photo data',async t=>{
+ const app=await setup(t),device=app.device();await device.login();
+ const bytes=await fs.readFile(new URL('fixtures/payment-receipt.png',import.meta.url));
+ for(const [id,offset,total,body,status] of [
+  ['bad-id',0,bytes.length,bytes,422],
+  [randomUUID(),-1,bytes.length,bytes,422],
+  [randomUUID(),0,'10.5',bytes,422],
+  [randomUUID(),0,IMAGE_BYTES+1,bytes,413],
+  [randomUUID(),0,IMAGE_BYTES,Buffer.alloc(65537),413],
+  [randomUUID(),0,bytes.length,bytes,422],
+  [randomUUID(),0,20,Buffer.alloc(20),422]
+ ]){
+  const response=await device.uploadPart(id,offset,total,body);
+  assert.equal(response.status,status);assert.ok((await response.json()).error);
+ }
+ assert.deepEqual(await fs.readdir(app.directory),[]);
 });
 
 test('invalid and oversized image uploads fail clearly without replacing saved images',async t=>{

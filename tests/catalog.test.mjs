@@ -76,7 +76,7 @@ async function setup(remote=clone(seed),putStatus=200,editId=null,options={}){
     if(quality===undefined){assert.equal(this.width,1);assert.equal(this.height,1);return options.jpegOnly?'data:image/png;base64,AA==':'data:image/webp;base64,AA==';}
     assert.equal(type,options.jpegOnly?'image/jpeg':'image/webp');
     return options.encodedPhotos?.[encodedImages++]||'data:'+type+';base64,'+Buffer.from('encoded-image-'+ ++encodedImages).toString('base64');
-  }};},addEventListener(event,handler){handlers.set(event,handler);}},Image:class{width=100;height=100;async decode(){if(options.decodeFailure)throw Error('The source image could not be decoded');}},AbortSignal:options.legacyTimeout?{}:AbortSignal,AbortController,TextEncoder,TextDecoder,Intl,Date,URL,Blob,crypto:{randomUUID},setTimeout:()=>0,setInterval:(handler,ms)=>{timers.push({handler,ms});return 0;},clearTimeout(){},btoa:x=>Buffer.from(x,'binary').toString('base64'),atob:x=>Buffer.from(x,'base64').toString('binary'),FormData:class{get(k){if(k==='collection')return element('#collection').value;if(k.startsWith('fit-')&&editId)return seed.products.find(p=>p.id===editId).details?.sizeNotes[k.slice(4)]||'';return formValues[k]??elements.get('#'+k)?.value??'';}getAll(){if(options.sizes)return options.sizes;return editId?seed.products.find(p=>p.id===editId).sizes:['M'];}},localStorage:{getItem:k=>store.get(k)??null,setItem:(k,v)=>{if(options.storageFailure)throw new DOMException('Storage quota exceeded','QuotaExceededError');store.set(k,v);}},fetch:async(url,options={})=>{
+  }};},addEventListener(event,handler){handlers.set(event,handler);}},Image:class{width=100;height=100;async decode(){if(options.decodeFailure)throw Error('The source image could not be decoded');}},AbortSignal:options.legacyTimeout?{}:AbortSignal,AbortController,TextEncoder,TextDecoder,Intl,Date,URL,Blob,crypto:{randomUUID},setTimeout:(fn,ms)=>{if(ms===750||ms===1500)queueMicrotask(fn);return 0;},setInterval:(handler,ms)=>{timers.push({handler,ms});return 0;},clearTimeout(){},btoa:x=>Buffer.from(x,'binary').toString('base64'),atob:x=>Buffer.from(x,'base64').toString('binary'),FormData:class{get(k){if(k==='collection')return element('#collection').value;if(k.startsWith('fit-')&&editId)return seed.products.find(p=>p.id===editId).details?.sizeNotes[k.slice(4)]||'';return formValues[k]??elements.get('#'+k)?.value??'';}getAll(){if(options.sizes)return options.sizes;return editId?seed.products.find(p=>p.id===editId).sizes:['M'];}},localStorage:{getItem:k=>store.get(k)??null,setItem:(k,v)=>{if(options.storageFailure)throw new DOMException('Storage quota exceeded','QuotaExceededError');store.set(k,v);}},fetch:async(url,options={})=>{
     calls.push({url,options});const route=url.split('?')[0];if(setupOptions.transport){const custom=await setupOptions.transport(route,options,url);if(custom)return custom;}if(url==='../products.json'||url.startsWith('../products.json?v='))return {ok:true,json:async()=>clone(committedCatalog||seed)};
     if(url==='/admin/api/product-images')return {ok:true,status:201,json:async()=>({image:'assets/products/uploads/'+createHash('sha256').update(options.body).digest('hex')+'.webp'})};
     if(route==='/admin/api/catalog'&&options.method!=='POST')return {ok:true,json:async()=>({catalog:clone(setupOptions.server||committedCatalog||seed),liveCatalog:clone(committedCatalog||seed),acceptsChanges:!!setupOptions.patch})};
@@ -180,18 +180,63 @@ test('network, expired session and non-JSON upload errors preserve form data and
   assert.match(s.element('#form-error').textContent,failure==='expired'?/نشست/:failure==='html'?/حجم/:/ارتباط/);assert.ok(!s.element('#form-error').textContent.includes('Unexpected token'));assert.equal(s.element('#image-file').disabled,false);s.save();const saved=workspace(s).catalog.products.find(x=>x.id===p.id);assert.deepEqual(saved.images,p.images);assert.equal(saved.type,'زیرعنوان محفوظ');
  }
 });
-test('a dropped mobile upload keeps completed photos and can resume with the remaining selection',async()=>{
+test('a transient mobile failure on the first of two photos automatically retries with the same bytes',async()=>{
+ const transport=async url=>{if(url==='/admin/api/product-images'&&++requests===1)throw Error('Load failed');};
  let requests=0;
- const transport=async url=>{if(url==='/admin/api/product-images'&&++requests===2)throw Error('Load failed');};
  const s=await setup(clone(seed),200,null,{submit:false,transport});
- const batch=['first','second','third'].map(name=>new File([photoBytes,name],name+'.png'));
- await s.upload(batch);
- assert.equal(requests,2);assert.match(s.element('#gallery-count').textContent,/^۱ از/);
- assert.match(s.element('#form-error').textContent,/۲ عکس اضافه نشد.*second\.png.*ارتباط/);
+ await s.upload(['IMG_0229.jpeg','IMG_0230.jpeg'].map(name=>new File([photoBytes,name],name)));
+ const submissions=s.calls.filter(c=>c.url==='/admin/api/product-images');
+ assert.equal(requests,3);assert.equal(submissions[0].options.body,submissions[1].options.body);
+ assert.notEqual(submissions[0].options.signal,submissions[1].options.signal);
+ assert.equal(s.element('#form-error').textContent,'');assert.equal(s.element('#retry-images').hidden,true);
+ s.save();assert.equal(workspace(s).catalog.products[0].images.length,2);
+});
+test('a dropped photo does not block its sibling and manual resume restores original order without file selection',async()=>{
+ const requests=[],transport=async(url,options)=>{
+  if(url!=='/admin/api/product-images')return;
+  requests.push(options.body);if(requests.length<=3)throw Error('Load failed');
+ };
+ const original=seed.products[0],s=await setup(clone(seed),200,original.id,{submit:false,transport});
+ await s.upload(['IMG_0229.jpeg','IMG_0230.jpeg'].map(name=>new File([photoBytes,name],name)));
+ assert.equal(requests.length,4);assert.match(s.element('#gallery-count').textContent,/^۴ از/);
+ assert.match(s.element('#form-error').textContent,/IMG_0229\.jpeg.*ارتباط.*ادامه آپلود/);
+ assert.equal(s.element('#retry-images').hidden,false);
  assert.equal(s.element('#save-product').disabled,false);
- await s.upload(batch.slice(1));assert.equal(s.element('#form-error').textContent,'');
- s.save();const p=workspace(s).catalog.products[0];
- assert.equal(p.images.length,3);assert.equal(p.image,p.images[0]);
+ await s.element('#retry-images').onclick();
+ assert.equal(s.element('#form-error').textContent,'');assert.equal(s.element('#retry-images').hidden,true);
+ assert.equal(requests.length,5);assert.equal(requests[0],requests[4]);assert.notEqual(requests[0],requests[3]);
+ s.save();const p=workspace(s).catalog.products.find(x=>x.id===original.id);
+ const ref=body=>'assets/products/uploads/'+createHash('sha256').update(body).digest('hex')+'.webp';
+ assert.deepEqual(p.images,[...original.images,ref(requests[0]),ref(requests[3])]);assert.equal(p.image,original.image);
+});
+test('a mobile session expiry stops the batch without retrying unauthorized uploads',async()=>{
+ let requests=0;
+ const s=await setup(clone(seed),200,null,{submit:false,transport:async url=>{
+  if(url!=='/admin/api/product-images')return;
+  requests++;return {ok:false,status:401,json:async()=>({error:'نشست مدیریت منقضی شد.'})};
+ }});
+ await s.upload([new File([photoBytes],'one.png'),new File([photoBytes],'two.png')]);
+ assert.equal(requests,1);assert.equal(s.element('#retry-images').hidden,true);assert.match(s.element('#form-error').textContent,/نشست/);
+});
+test('large JPEGs only retry the interrupted part and restart once if its server cache expired',async()=>{
+ const bytes=Buffer.alloc(153600,245),encodedPhotos=['data:image/jpeg;base64,'+bytes.toString('base64')];
+ for(const expired of [false,true]){
+  const offsets=[],transport=async(url,options,originalUrl)=>{
+   if(url!=='/admin/api/product-images')return;
+   const query=new URL(originalUrl,'https://example.test').searchParams;
+   const offset=Number(query.get('offset')),end=offset+options.body.length;
+   offsets.push(offset);assert.equal(Number(query.get('total')),bytes.length);
+   assert.equal(options.headers['Content-Type'],'image/jpeg');assert.ok(options.body.length<=65536);
+   assert.deepEqual(Buffer.from(options.body),bytes.subarray(offset,end));
+   if(offsets.length===2)return expired?{ok:false,status:409,json:async()=>({nextOffset:0})}:{ok:false,status:503,json:async()=>({})};
+   return end===bytes.length?{ok:true,status:201,json:async()=>({image:'assets/products/uploads/'+'b'.repeat(64)+'.jpg'})}:{ok:true,status:202,json:async()=>({nextOffset:end})};
+  };
+  const s=await setup(clone(seed),200,null,{submit:false,transport,encodedPhotos,jpegOnly:true});
+  await s.upload([new File([photoBytes],'IMG_0229.jpeg')]);
+  assert.equal(s.element('#form-error').textContent,'');
+  assert.deepEqual(offsets,expired?[0,65536,0,65536,131072]:[0,65536,65536,131072]);
+  assert.equal(s.element('#retry-images').hidden,true);
+ }
 });
 test('an empty required name fails visibly without discarding the form',async()=>{
  const s=await setup(clone(seed),200,null,{submit:false});s.formValues.name='';s.save();assert.match(s.element('#form-error').textContent,/نام/);assert.deepEqual(JSON.parse([...s.store.values()][0]).catalog,seed);

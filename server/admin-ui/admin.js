@@ -11,6 +11,7 @@ function adminTimeout(ms){
   const API = '/admin/api/catalog';
   let catalog, baseline, websiteCatalog, deploymentPending=false, statusFilter = 'all', inventoryOnly = false, view = 'table', selected = new Set(), toastTimer;
   let editingId = null, editingImage = '', editingImages = [], editorSnapshot = '', uploading = false, publishing = false, publishedMessage = '';
+  let pendingImages=[];
   let editorBaseProduct=null, conflicts=[], syncing=null, serverSynced=false, syncIssue='', lastSync='', catalogEtag='', generation=0;
   let acceptsChanges=false;
   const clone = value => JSON.parse(JSON.stringify(value));
@@ -112,6 +113,8 @@ function adminTimeout(ms){
     renderGallery();updatePreview();
   }
   function renderGallery() {
+    $('#retry-images').hidden=uploading||!pendingImages.length;
+    $('#retry-images').textContent='ادامه آپلود '+num(pendingImages.length)+' عکس';
     $('#gallery-preview').innerHTML=editingImages.length?`<ol class="gallery-list" aria-label="تصاویر محصول">${editingImages.map((src,index)=>`<li><button type="button" class="gallery-photo ${index===0?'is-cover':''}" data-gallery-cover="${index}" aria-label="${index===0?'عکس اصلی':'انتخاب عکس '+num(index+1)+' به عنوان عکس اصلی'}" ${uploading?'disabled':''}><img src="${esc(H.imageUrl(src))}" alt="عکس ${num(index+1)} محصول"><span>${index===0?'عکس اصلی':'اصلی شود'}</span></button><button type="button" class="gallery-remove" data-gallery-remove="${index}" aria-label="حذف عکس ${num(index+1)}" ${uploading?'disabled':''}>حذف</button></li>`).join('')}</ol>`:'<p class="gallery-empty">می‌توانید تا ۱۲ عکس برای این محصول اضافه کنید.</p>';
     $('#gallery-count').textContent=num(editingImages.length)+' از ۱۲ عکس';
     $('#remove-image').hidden=!editingImages.length;
@@ -217,6 +220,7 @@ function adminTimeout(ms){
     if (!catalog || publishing) return;
     if(conflicts.some(c=>c.id===id)){toast('ابتدا نسخه این محصول را در بخش بررسی ویرایش هم‌زمان انتخاب کنید.');return;}
     const p=catalog.products.find(p=>p.id===id) || {name:'',sku:'',kind:'vest',type:'',story:'iran',collection:'',tag:'',description:'',price:null,stock:null,sizes:['M'],colors:[],status:'draft',photo:0,image:''};
+    pendingImages=[];
     editingId=id||null;editorBaseProduct=id?clone(p):null; editingImage=p.image; editingImages=H.images(p).slice();
     $('#product-form').reset(); $('#product-form').classList.remove('was-validated'); $('#editor-title').textContent=id?'ویرایش '+p.name:'محصول جدید';
     for (const field of ['name','sku','kind','type','collection','tag','description','price','stock','status']) $('#'+field).value=p[field]??'';
@@ -232,7 +236,8 @@ function adminTimeout(ms){
   }
   async function closeEditor() {
     if (uploading) return toast('لطفا تا پایان آماده‌سازی تصویر صبر کنید.');
-    if (editorFingerprint()!==editorSnapshot && !await ask('بستن بدون ذخیره؟','تغییرهای این محصول هنوز ذخیره نشده‌اند.','بستن ویرایشگر')) return;
+    if ((pendingImages.length||editorFingerprint()!==editorSnapshot) && !await ask('بستن بدون ذخیره؟','تغییرهای ذخیره‌نشده و عکس‌های در انتظار آپلود از این فرم حذف می‌شوند.','بستن ویرایشگر')) return;
+    pendingImages=[];
     $('#editor').close();
   }
   $('#product-form').addEventListener('input',e=>{if(!e.target.matches('[name=size]'))updatePreview();});
@@ -264,6 +269,7 @@ function adminTimeout(ms){
       if(index<0)next.products.unshift(p);else next.products[index]=p;
       H.validate(next);
       const current=catalog.products.find(x=>x.id===p.id);
+      pendingImages=[];
       if(editingId&&!sameProduct(current,editorBaseProduct)&&!sameProduct(current,p)){
         conflicts=conflicts.filter(c=>c.id!==p.id);conflicts.push({id:p.id,local:p,remote:current||null});saveLocal();render();$('#editor').close();toast('این محصول هنگام ویرایش شما در سیستم دیگری تغییر کرد. هر دو نسخه برای بررسی نمایش داده شدند.');return;
       }
@@ -287,7 +293,7 @@ function adminTimeout(ms){
     if(remove){const index=Number(remove.dataset.galleryRemove);setGallery(editingImages.filter((_,i)=>i!==index));}
     else if(cover){const index=Number(cover.dataset.galleryCover);if(editingImages[index])setGallery([editingImages[index],...editingImages.filter((_,i)=>i!==index)]);}
   });
-  $('#remove-image').onclick=async()=>{if(!uploading&&await ask('استفاده از تصویر نمونه؟','همه عکس‌های این ویرایش از محصول کنار گذاشته می‌شوند.','استفاده از نمونه')){setGallery([]);$('#image-url').value='';$('#image-file').value='';}};
+  $('#remove-image').onclick=async()=>{if(!uploading&&await ask('استفاده از تصویر نمونه؟','همه عکس‌های این ویرایش از محصول کنار گذاشته می‌شوند.','استفاده از نمونه')){pendingImages=[];setGallery([]);$('#image-url').value='';$('#image-file').value='';$('#gallery-status').textContent='';$('#form-error').textContent='';}};
   $('#sample-photo').onchange=updatePreview;
   let canvasType;
   async function encodeImage(file){
@@ -334,47 +340,115 @@ function adminTimeout(ms){
       URL.revokeObjectURL(url);
     }
   }
-  async function uploadImage(file,image){
-    let response;
-    try{response=await fetch('/admin/api/product-images',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json','X-CSRF-Token':$('#admin-csrf').value},body:JSON.stringify({image}),signal:adminTimeout(60000)});}
-    catch{throw Error('«'+file.name+'»: ارتباط هنگام آپلود قطع شد یا زمان ارسال تمام شد. اتصال را بررسی و دوباره انتخاب کنید؛ اطلاعات فرم محفوظ است.');}
-    let result;try{result=await response.json();}catch{throw Error('«'+file.name+'»: '+(response.status===413?'سرور حجم این عکس را نپذیرفت. نسخه کوچک‌تری انتخاب کنید.':'پاسخ معتبر از سرور عکس دریافت نشد. دوباره تلاش کنید؛ اطلاعات فرم محفوظ است.'));}
-    if(!response.ok)throw Error('«'+file.name+'»: '+(result.error||'ذخیره عکس روی سرور انجام نشد. دوباره تلاش کنید.'));
-    if(typeof result.image!=='string'||!/^assets\/products\/uploads\/[a-f0-9]{64}\.(webp|jpg|png)$/.test(result.image))throw Error('پاسخ آپلود عکس معتبر نیست. عکس را دوباره انتخاب کنید.');
-    return result.image;
+  const uploadPath='/admin/api/product-images',partBytes=64*1024;
+  function prepareUpload(name,image){
+    if(image.length+12<=partBytes)return {name,body:JSON.stringify({image}),type:'application/json'};
+    const split=image.indexOf(','),raw=atob(image.slice(split+1));
+    const bytes=new Uint8Array(raw.length);
+    for(let i=0;i<raw.length;i++)bytes[i]=raw.charCodeAt(i);
+    return {name,bytes,type:image.slice(5,image.indexOf(';')),id:crypto.randomUUID(),offset:0};
   }
-  $('#image-file').onchange=async()=>{
-    const files=Array.from($('#image-file').files||[]);if(!files.length||uploading)return;
+  async function sendPart(url,type,body,progress){
+    for(let attempt=0;attempt<3;attempt++){
+      if(attempt){
+        $('#gallery-status').textContent=progress+' · تلاش دوباره '+num(attempt)+' از ۲';
+        await new Promise(resolve=>setTimeout(resolve,attempt*750));
+      }
+      let response,result;
+      try{
+        response=await fetch(url,{method:'POST',credentials:'same-origin',headers:{'Content-Type':type,'X-CSRF-Token':$('#admin-csrf').value},body,signal:adminTimeout(30000)});
+        result=await response.json();
+      }catch(error){
+        // A lost response may be a successful write. Replay exactly these bytes.
+        if(response&&!response.ok&&response.status<500&&response.status!==408){
+          throw Object.assign(Error(response.status===413?'سرور حجم این عکس را نپذیرفت.':'پاسخ معتبر از سرور عکس دریافت نشد.'),{status:response.status});
+        }
+        if(attempt<2&&window.navigator?.onLine!==false)continue;
+        const message=['TimeoutError','AbortError'].includes(error.name)?'مهلت ارسال این بخش از عکس تمام شد.':response?'پاسخ کامل آپلود دریافت نشد.':'ارتباط هنگام آپلود قطع شد.';
+        throw Object.assign(Error(message),{retryable:true});
+      }
+      if(response.ok)return result;
+      if(response.status===409&&result?.nextOffset===0)return result;
+      const retryable=response.status===408||response.status>=500;
+      if(retryable&&attempt<2)continue;
+      throw Object.assign(Error(result?.error||'ذخیره عکس روی سرور انجام نشد.'),{status:response.status,retryable});
+    }
+  }
+  async function uploadImage(job,label){
+    let restarted=false;
+    while(true){
+      const {bytes,offset}=job;
+      const body=bytes?bytes.subarray(offset,offset+partBytes):job.body;
+      const url=bytes?uploadPath+'?upload='+job.id+'&offset='+offset+'&total='+bytes.length:uploadPath;
+      const progress=label+(bytes?' · '+num(Math.floor(100*offset/bytes.length))+'٪':'');
+      $('#gallery-status').textContent=progress;
+      const result=await sendPart(url,job.type,body,progress);
+      if(bytes&&result?.nextOffset===0&&offset>0&&!restarted){
+        // The server expired this unfinished photo while the phone was away.
+        restarted=true;job.offset=0;continue;
+      }
+      if(bytes&&offset+body.length<bytes.length){
+        if(result?.nextOffset!==offset+body.length)throw Error('پاسخ ادامه آپلود معتبر نیست.');
+        job.offset=result.nextOffset;
+        continue;
+      }
+      if(typeof result?.image!=='string'||!/^assets\/products\/uploads\/[a-f0-9]{64}\.(webp|jpg|png)$/.test(result.image))throw Error('پاسخ آپلود عکس معتبر نیست. عکس را دوباره انتخاب کنید.');
+      return result.image;
+    }
+  }
+  async function uploadBatch(items,resuming=false){
+    if(!items.length||uploading)return;
     uploading=true;$('#save-product').disabled=true;$('#image-file').disabled=true;$('#add-image-url').disabled=true;$('#image-url').disabled=true;$('#remove-image').disabled=true;$('#form-error').textContent='';renderGallery();
     try {
-      if(editingImages.length+files.length>12)throw Error('هر محصول حداکثر ۱۲ عکس دارد. اکنون '+num(editingImages.length)+' عکس ثبت شده است.');
-      const added=[],errors=[];
-      for(const [index,file] of files.entries()){
-        $('#gallery-status').textContent='در حال آماده‌سازی و آپلود عکس '+num(index+1)+' از '+num(files.length)+'…';
-        let image;
-        try{image=await encodeImage(file);}catch(error){errors.push(error.message);continue;}
-        // A failed connection or expired session needs attention before more requests.
-        try{added.push(await uploadImage(file,image));}catch(error){errors.unshift(error.message);break;}
+      if(editingImages.length+items.length>12)throw Error('هر محصول حداکثر ۱۲ عکس دارد. اکنون '+num(editingImages.length)+' عکس ثبت شده است.');
+      const next=editingImages.slice(),failed=[],errors=[];
+      let completed=0;
+      for(const [index,item] of items.entries()){
+        const label='آپلود عکس '+num(index+1)+' از '+num(items.length);
+        $('#gallery-status').textContent=label;
+        let job;
+        try{
+          job=resuming?item:prepareUpload(item.name,await encodeImage(item));
+          const ref=await uploadImage(job,label);
+          completed++;
+          if(!next.includes(ref)){
+            // Restore selection order unless the manager has since changed the gallery.
+            if(resuming&&job.gallery.length===editingImages.length&&job.gallery.every((src,i)=>src===editingImages[i]))next.splice(job.position,0,ref);
+            else next.push(ref);
+          }
+        }catch(error){
+          if(job&&error.retryable){
+            job.position=job.position??next.length+failed.length;
+            failed.push(job);
+          }
+          errors.push((job?'«'+job.name+'»: ':'')+error.message);
+          if(error.status===401||error.status===403)break;
+        }
       }
-      const missing=files.length-added.length;
-      const failure=(missing>1?num(missing)+' عکس اضافه نشد. ':'')+(errors[0]||'');
-      if(!added.length)throw Error(failure);
-      const next=[...new Set([...editingImages,...added])];
+      if(resuming)pendingImages=[];
+      for(const job of failed)job.gallery=next;
+      pendingImages=[...pendingImages,...failed].slice(-12);
+      const missing=items.length-completed;
+      const failure=(missing>1?num(missing)+' عکس اضافه نشد. ':'')+(errors[0]||'')+
+        (failed.length?' پیش از ذخیره «ادامه آپلود» را بزنید. نیازی به انتخاب دوباره نیست.':'');
+      if(!completed)throw Error(failure);
       const candidate=readEditor();candidate.image=next[0]||'';candidate.images=next;delete candidate.thumbnail;
       const current=clone(catalog);current.products=current.products.filter(p=>p.id!==editingId);current.products.push(candidate);
       if(new TextEncoder().encode(JSON.stringify(current)).length>H.catalogByteLimit)throw Error('حجم اطلاعات محصولات بیشتر از ۴ مگابایت است. عکس‌ها روی سرور محفوظ‌اند؛ اطلاعات محصول را بررسی کنید.');
-      const count=next.length-editingImages.length,duplicates=added.length-count;
+      const count=next.length-editingImages.length,duplicates=completed-count;
       setGallery(next);
       $('#gallery-status').textContent=[
         count?num(count)+' عکس به گالری اضافه شد.':'',
         duplicates?num(duplicates)+' عکس تکراری بود.':'',
         missing?num(missing)+' عکس اضافه نشد.':'',
-        count&&!missing?'محصول را ذخیره و تغییرها را منتشر کنید.':''
+        count&&!missing&&!pendingImages.length?'محصول را ذخیره و تغییرها را منتشر کنید.':''
       ].filter(Boolean).join(' ');
       if(missing)formError(failure);
     } catch(error) { $('#gallery-status').textContent='افزودن عکس انجام نشد؛ عکس‌های قبلی حفظ شدند.';formError(error.message); }
     finally { uploading=false;$('#save-product').disabled=false;$('#image-file').disabled=false;$('#image-file').value='';$('#add-image-url').disabled=false;$('#image-url').disabled=false;$('#remove-image').disabled=false;renderGallery(); }
-  };
+  }
+  $('#image-file').onchange=()=>uploadBatch(Array.from($('#image-file').files||[]));
+  $('#retry-images').onclick=()=>uploadBatch(pendingImages,true);
   document.addEventListener('click',async e=>{
     const resolution=e.target.closest('[data-resolve]');if(resolution&&!publishing){resolveConflict(resolution.dataset.conflict,resolution.dataset.resolve);return;}
     const edit=e.target.closest('[data-edit]'); if(edit)openEditor(edit.dataset.edit);
@@ -449,7 +523,7 @@ function adminTimeout(ms){
     }catch(error){$('#publish-error').textContent=connectionMessage(error,'ثبت تغییرها');}
     finally{publishing=false;renderPublishSummary();}
   };
-  window.addEventListener('beforeunload',e=>{if(publishing || ($('#editor').open&&editorFingerprint()!==editorSnapshot)){e.preventDefault();e.returnValue='';}});
+  window.addEventListener('beforeunload',e=>{if(publishing || uploading || ($('#editor').open&&(pendingImages.length||editorFingerprint()!==editorSnapshot))){e.preventDefault();e.returnValue='';}});
   async function refreshCatalog(required=false){
     if(!required&&(document.hidden||publishing))return;
     if(syncing)return syncing;
