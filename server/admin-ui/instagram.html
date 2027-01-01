@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="fa" dir="rtl">
+<head>
+ <meta charset="utf-8">
+ <meta name="viewport" content="width=device-width,initial-scale=1">
+ <meta name="robots" content="noindex,nofollow">
+ <title>دایرکت اینستاگرام | مدیریت هویا</title>
+ <link rel="stylesheet" href="../fonts.css">
+ <link rel="stylesheet" href="instagram.css">
+ <script src="/admin/instagram.js" defer></script>
+</head>
+<body>
+<header>
+ <a class="brand" href="/">HOOYA</a>
+ <nav><a href="/admin/">محصولات</a><a href="/admin/orders">سفارش‌ها</a><a href="/admin/instagram" aria-current="page">اینستاگرام</a></nav>
+ <form action="/admin/logout" method="post"><input name="csrf" type="hidden" value="__LOGOUT_CSRF__"><button class="quiet">خروج</button></form>
+</header>
+<main>
+ <div class="heading">
+  <div><span class="eyebrow" lang="en">HOOYA / INSTAGRAM</span><h1>از کامنت تا دایرکت</h1>
+   <p>قیمت، سایز و لینک خرید هر مدل رو از ویترین هویا برای مشتری بفرست.</p></div>
+  <button id="toggle" disabled>ارسال خاموشه</button>
+ </div>
+ <div id="notice" role="status" aria-live="polite">در حال دریافت اطلاعات…</div>
+ <div id="dashboard" hidden>
+  <details class="card" id="setup">
+   <summary><strong dir="ltr">@hooya.mode</strong><span id="account"></span><span id="setup-label">اتصال پیج</span></summary>
+   <div class="setup">
+    <div>
+     <h2>۱. تنظیم اپ و وب‌هوک</h2>
+     <p>در <a href="https://developers.facebook.com/apps/" target="_blank" rel="noopener noreferrer">پنل متا</a> اپ اختصاصی هویا رو باز کن یا بساز. در قسمت Instagram، گزینه‌ٔ <bdi>API setup with Instagram login</bdi> رو انتخاب کن و پیج هویا رو اضافه کن.</p>
+     <p>در بخش Webhooks، این آدرس و کد تأیید رو وارد کن. بعد از تأیید، فیلد <bdi>comments</bdi> رو با ارسال مقادیر فعال کن.</p>
+     <label>Callback URL<input id="hook" dir="ltr" value="https://hooyamode.ir/admin/instagram/webhook" readonly></label>
+     <div class="tools"><button class="quiet" id="copy-url">کپی آدرس</button><button id="generate">ساخت کد تأیید</button></div>
+     <div id="verification" hidden>
+      <label>Verify Token<input id="verifier" dir="ltr" readonly autocomplete="off"></label>
+      <div class="tools"><button class="quiet" id="copy-token">کپی کد</button><small>این کد فقط همین بار نمایش داده می‌شه.</small></div>
+     </div>
+     <div class="tools"><span id="verified"></span><button class="quiet" id="check">بررسی وضعیت</button></div>
+    </div>
+    <form id="connect" autocomplete="off">
+     <h2>۲. اتصال حساب حرفه‌ای</h2>
+     <p>بعد از تأیید آدرس، کلید اصلی اپ متا رو از <bdi>App settings / Basic</bdi> و توکن پیج رو از <bdi>Instagram / Generate token</bdi> بگیر. کافیه این موارد رو فقط همین‌جا وارد کنی.</p>
+     <label>کلید اپ متا (App Secret)<input type="password" dir="ltr" id="secret" maxlength="64" required autocomplete="new-password" spellcheck="false"></label>
+     <label>توکن بلندمدت پیج (Access Token)<input type="password" dir="ltr" id="token" maxlength="4096" required autocomplete="new-password" spellcheck="false"></label>
+     <small>رمز ورود اینستاگرامت رو اینجا ننویس. اتصال، دریافت کامنت از متا رو فعال می‌کنه. ارسال دایرکت تا وقتی خودت روشنش کنی متوقف می‌مونه.</small>
+     <div class="tools"><button id="link" disabled>اتصال به اینستاگرام</button><button id="disconnect" class="quiet danger" type="button" hidden>قطع اتصال</button></div>
+    </form>
+   </div>
+  </details>
+  <p id="issue" role="alert"></p>
+  <section class="grid">
+   <form id="rule" class="card">
+    <div class="row"><h2 id="edit-title">پست جدید</h2><button id="reset" type="button" class="quiet" hidden>انصراف</button></div>
+    <label>محصول ویترین<select id="product" required></select></label>
+    <label>لینک پست یا ریل<input id="url" type="url" dir="ltr" placeholder="https://www.instagram.com/p/…" required maxlength="500"></label>
+    <div id="select-post" hidden>
+     <div class="tools"><button id="load" type="button" class="quiet">دریافت پست‌های پیج</button><button id="more" type="button" class="quiet" hidden>پست‌های قدیمی‌تر</button></div>
+     <label id="post-picker" hidden>انتخاب از اینستاگرام<select id="posts"></select></label>
+    </div>
+    <small id="link-help"></small>
+    <label>کلمه‌های کامنت<input id="keywords" value="قیمت، قیمتش، چنده، خرید" maxlength="400" required></label>
+    <small>بین کلمه‌ها ویرگول بذار. برای مثال «قیمت» یا «۱».</small>
+    <label class="check"><input id="public" type="checkbox">بعد از ارسال موفق، زیر کامنت هم پاسخ بده</label>
+    <small id="public-text" hidden>«مشخصات این مدل رو برات دایرکت کردیم 🤍»</small>
+    <label class="check" id="active-label" hidden><input id="active" type="checkbox">این پست با روشن شدن ارسال، فعال باشه</label>
+    <div class="tools"><button id="save">ذخیره پیش‌نویس</button></div>
+   </form>
+   <section class="card preview">
+    <div class="row"><h2>پیش‌نمایش دایرکت</h2><span class="badge">بدون ارسال</span></div>
+    <div class="conversation">
+     <div class="comment" id="sample"></div>
+     <div class="message" id="reply" dir="rtl" aria-live="polite"></div>
+    </div>
+    <form id="test">
+     <label for="comment">کامنت آزمایشی</label>
+     <div class="test-row"><input id="comment" value="قیمت این مدل چنده؟" maxlength="500" required><button class="quiet">آزمایش</button></div>
+     <small id="match" role="status">برای امتحان کلمه‌ها، کامنت رو تغییر بده و آزمایش رو بزن.</small>
+    </form>
+   </section>
+  </section>
+  <section class="card report">
+   <div class="row"><h2>پست‌ها و گزارش ارسال</h2><button class="quiet" id="reload">به‌روزرسانی</button></div>
+   <p id="activity"></p>
+   <div id="rules"></div>
+   <small>برای هر نفر در هر پست، حداکثر یک پاسخ در ۲۴ ساعت فرستاده می‌شه. آمار بر اساس پسته و شامل متن کامنت یا نام افراد نیست.</small>
+  </section>
+ </div>
+</main>
+</body>
+</html>

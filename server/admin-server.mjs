@@ -10,6 +10,8 @@ import {createOrders,sendKavenegar} from './orders.mjs';
 import {createCatalogPublisher,createFileCatalogStore} from './catalog-publisher.mjs';
 import {createNotifications} from './notifications.mjs';
 import {createProductImages} from './product-images.mjs';
+import {createInstagram} from './instagram.mjs';
+import {createInstagramStore} from './instagram-store.mjs';
 
 const derive=promisify(scrypt),COOKIE='__Host-hooya_admin',LOGIN='__Host-hooya_login';
 const digest=value=>createHash('sha256').update(value).digest('hex');
@@ -19,7 +21,7 @@ const cookie=(name,value,seconds)=>`${name}=${value}; Path=/; Max-Age=${seconds}
 // Opaque browser contexts may send Origin: null. They still have to prove the
 // unpredictable form token and matching HttpOnly cookie; foreign origins fail.
 const allowedOrigin=value=>!value||value==='null'||value==='https://hooyamode.ir';
-const types={'index.html':'text/html; charset=utf-8','orders.html':'text/html; charset=utf-8','orders.css':'text/css; charset=utf-8','orders.js':'application/javascript; charset=utf-8','admin.css':'text/css; charset=utf-8','admin.js':'application/javascript; charset=utf-8'};
+const types={'index.html':'text/html; charset=utf-8','orders.html':'text/html; charset=utf-8','instagram.html':'text/html; charset=utf-8','instagram.js':'application/javascript; charset=utf-8','instagram.css':'text/css; charset=utf-8','orders.css':'text/css; charset=utf-8','orders.js':'application/javascript; charset=utf-8','admin.css':'text/css; charset=utf-8','admin.js':'application/javascript; charset=utf-8'};
 
 export async function passwordRecord(username,password){
  if(!/^[A-Za-z][A-Za-z0-9_.-]{2,31}$/.test(username)||typeof password!=='string'||password.length<16||password.length>128)throw Error('Invalid administrator credential format');
@@ -27,7 +29,7 @@ export async function passwordRecord(username,password){
  return {username,salt:salt.toString('base64'),hash:hash.toString('base64')};
 }
 
-export function createAdminServer({credentials,loginTemplate,readAdminFile,commerce,catalogPublisher,productImages,now=Date.now}){
+export function createAdminServer({credentials,loginTemplate,readAdminFile,commerce,catalogPublisher,productImages,instagram,now=Date.now}){
  if(!credentials||!/^[A-Za-z][A-Za-z0-9_.-]{2,31}$/.test(credentials.username)||Buffer.from(credentials.salt||'','base64').length!==32||Buffer.from(credentials.hash||'','base64').length!==64)throw Error('Invalid administrator configuration');
  const sessions=new Map(),challenges=new Map(),failures=new Map(),rateSalt=randomBytes(32).toString('hex');
  let checking=0;
@@ -49,6 +51,7 @@ export function createAdminServer({credentials,loginTemplate,readAdminFile,comme
  }
  const handler=async(request,response)=>{
   const pathname=new URL(request.url,'http://localhost').pathname;
+  if(instagram&&await instagram.handle(request,response,req=>{const key=session(req);return key?sessions.get(key):null;}))return;
   if(productImages&&await productImages(request,response,req=>{const key=session(req);return key?sessions.get(key):null;}))return;
   if(catalogPublisher&&await catalogPublisher(request,response,req=>{const key=session(req);return key?sessions.get(key):null;}))return;
   if(commerce&&await commerce(request,response,req=>{const key=session(req);return key?sessions.get(key):null;}))return;
@@ -95,7 +98,7 @@ export function createAdminServer({credentials,loginTemplate,readAdminFile,comme
    respond(response,303,'',{Location:'/admin/login','Set-Cookie':cookie(COOKIE,'',0)});return;
   }
   if(request.method!=='GET'&&request.method!=='HEAD'){respond(response,405,'',{Allow:'GET, HEAD'});return;}
-  const file=pathname==='/admin/'||pathname==='/admin/index.html'?'index.html':pathname==='/admin/orders'||pathname==='/admin/orders.html'?'orders.html':['admin.js','admin.css','orders.js','orders.css'].find(name=>pathname==='/admin/'+name)||null;
+  const file=pathname==='/admin/'?'index.html':pathname==='/admin/orders'?'orders.html':pathname==='/admin/instagram'?'instagram.html':Object.keys(types).find(name=>pathname==='/admin/'+name);
   if(!file){respond(response,404,'پیدا نشد.');return;}
   const key=session(request);
   if(!key){
@@ -129,7 +132,9 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(realpathSync(path.resolve(pr
  const commerce=createOrders({store,secret,notifications,
   readCatalog,
   readSmsConfig,writeSmsConfig:async config=>{const temporary=smsFile+'.next';await fs.writeFile(temporary,JSON.stringify(config),{mode:0o600});await fs.rename(temporary,smsFile);},sendSms:sendKavenegar});
- const server=createAdminServer({credentials,loginTemplate,readAdminFile:name=>fs.readFile(path.join(directory,name)),commerce,catalogPublisher,productImages});
+ const instagram=createInstagram({readCatalog,store:createInstagramStore(state,secret)});
+ const server=createAdminServer({credentials,loginTemplate,readAdminFile:name=>fs.readFile(path.join(directory,name)),commerce,catalogPublisher,productImages,instagram});
+ instagram.start();server.on('close',()=>instagram.stop());
  notifications.start();server.on('close',()=>notifications.stop());
  server.listen(18481,'127.0.0.1',()=>console.log('Hooya administrator sign-in ready on loopback.'));
 }
